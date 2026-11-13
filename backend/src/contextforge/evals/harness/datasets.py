@@ -23,6 +23,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from langsmith.utils import LangSmithNotFoundError
+
 from contextforge.evals.benchmarks.frames import (
     DATASET as FRAMES_SOURCE,
 )
@@ -50,6 +52,11 @@ Example = dict[str, Any]
 
 class DatasetChanged(Exception):
     """A dataset exists in LangSmith with other contents than the local JSONL."""
+
+
+class DatasetIncomplete(Exception):
+    """A dataset exists in LangSmith with the local hash but not all of it: a push that failed
+    after creating it (missing examples, or no ``v1`` tag)."""
 
 
 def frames_examples() -> tuple[list[Example], dict[str, Any]]:
@@ -130,26 +137,56 @@ def load_local(name: str, out_dir: Path = DATASETS_DIR) -> tuple[list[Example], 
     text = path.read_text(encoding="utf-8")
     meta_path = _meta_path(path)
     meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
-    meta = {**meta, "examples": len(text.splitlines()), "sha256": sha256(text)}
-    return [json.loads(line) for line in text.splitlines() if line.strip()], meta
+    examples = [json.loads(line) for line in text.splitlines() if line.strip()]
+    return examples, {**meta, "examples": len(examples), "sha256": sha256(text)}
 
 
-def push(client: Any, name: str, examples: list[Example], meta: dict[str, Any]) -> bool:
+def push(
+    client: Any,
+    name: str,
+    examples: list[Example],
+    meta: dict[str, Any],
+    *,
+    recreate: bool = False,
+) -> bool:
     """Create ``name`` in LangSmith with ``examples`` and tag the version ``v1``. True when
-    created; False when it exists with the same hash; ``DatasetChanged`` when it differs.
+    created; False when it exists whole with the same hash. ``DatasetChanged`` when it exists
+    with another hash; ``DatasetIncomplete`` when it has the hash but not every example or no
+    ``v1`` tag, which a push that failed halfway leaves. ``recreate`` deletes an existing
+    ``name`` first: only on the user's request, as it removes the dataset's history.
     ``client`` is a ``langsmith.Client``."""
     if client.has_dataset(dataset_name=name):
-        stored = client.read_dataset(dataset_name=name).metadata or {}
-        if stored.get("sha256") != meta["sha256"]:
-            raise DatasetChanged(
-                f"{name} in LangSmith has hash {stored.get('sha256')}, local is "
-                f"{meta['sha256']}; use a new dataset name"
-            )
-        return False
+        if recreate:
+            client.delete_dataset(dataset_name=name)
+        else:
+            _check_whole(client, name, meta)
+            return False
     dataset = client.create_dataset(name, description=meta.get("sampling", name), metadata=meta)
     client.create_examples(dataset_id=dataset.id, examples=examples)
     tag_latest(client, dataset.id)
     return True
+
+
+def _check_whole(client: Any, name: str, meta: dict[str, Any]) -> None:
+    """Raise unless ``name`` in LangSmith has the local hash, every example and a v1 tag."""
+    dataset = client.read_dataset(dataset_name=name)
+    stored = dataset.metadata or {}
+    if stored.get("sha256") != meta["sha256"]:
+        raise DatasetChanged(
+            f"{name} in LangSmith has hash {stored.get('sha256')}, local is "
+            f"{meta['sha256']}; use a new dataset name"
+        )
+    try:
+        client.read_dataset_version(dataset_id=dataset.id, tag=VERSION_TAG)
+        tagged = True
+    except LangSmithNotFoundError:
+        tagged = False
+    if dataset.example_count != meta["examples"] or not tagged:
+        raise DatasetIncomplete(
+            f"{name} in LangSmith is incomplete ({dataset.example_count} of "
+            f"{meta['examples']} examples, {'tagged' if tagged else 'no'} {VERSION_TAG} tag): "
+            f"an earlier push stopped halfway. Re-create it with: push --recreate {name}"
+        )
 
 
 def tag_latest(client: Any, dataset_id: Any) -> None:
@@ -198,7 +235,16 @@ def _clipped(value: Any, limit: int = 300) -> Any:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("command", choices=["build", "push", "show"])
+    parser.add_argument(
+        "--recreate",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="push only: delete this dataset in LangSmith and create it again (an incomplete one)",
+    )
     args = parser.parse_args()
+    if args.recreate and args.command != "push":
+        parser.error("--recreate goes with push")
     if args.command == "build":
         for path in build():
             print("wrote", path)
@@ -214,7 +260,8 @@ def main() -> None:
     for name in [*BUILDERS, HANDMADE]:
         if args.command == "push":
             examples, meta = load_local(name)
-            print(name, "created" if push(client, name, examples, meta) else "unchanged")
+            created = push(client, name, examples, meta, recreate=name in args.recreate)
+            print(name, "created" if created else "unchanged")
         else:
             _show(client, name, 2)
 
