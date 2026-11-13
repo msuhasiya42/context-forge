@@ -979,9 +979,10 @@ def test_an_invalid_lead_twice_completes_with_the_findings_so_far() -> None:
     ("limit", "stopped"),
     [
         ({"tasks_per_request": 1}, "tasks per request reached"),
-        # plan and one researcher spent 2 of 9: one more researcher (1 call, as observed)
-        # plus the lead, cite and report reserve (1 + 1 + 5) does not fit in the 7 left
-        ({"call_budget": 9}, "budget: the model-call budget would not cover"),
+        # plan and one researcher spend 2 of 10; another round (a researcher, the lead, and
+        # cite over up to 12 facts per researcher, then the report) does not fit in the 8 left.
+        # With 9, the reserve leaves round 1 no call at all.
+        ({"call_budget": 10}, "budget: the model-call budget would not cover"),
     ],
 )
 def test_caps_stop_the_loop_before_the_lead_is_called(limit, stopped) -> None:

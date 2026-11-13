@@ -39,14 +39,16 @@ from contextforge.core.context.compaction import compact
 from contextforge.core.context.prompts import load_prompt, prompt_version
 from contextforge.core.context.tool_results import ProcessedRows, process_rows, raw_result_id
 from contextforge.core.entities.model_call import Stage
-from contextforge.core.entities.task import Fact as ResultFact
 from contextforge.core.entities.task import (
+    MAX_CONCLUSIONS_PER_RESULT,
+    MAX_FACTS_PER_RESULT,
     Task,
     TaskKind,
     TaskResult,
     TaskStatus,
     validate_structured_data,
 )
+from contextforge.core.entities.task import Fact as ResultFact
 from contextforge.core.ids import now_iso
 from contextforge.core.llm.base import (
     PROVIDER_DATA_KEY,
@@ -587,7 +589,11 @@ def _execute_inputs(
     request_state = task_context.request_state
     return ContextInputs(
         memory=request_state["memory"]["text"],
-        stage_prompt=load_prompt(prompt_version(Stage.EXECUTE)),
+        stage_prompt=load_prompt(
+            prompt_version(Stage.EXECUTE),
+            max_facts=MAX_FACTS_PER_RESULT,
+            max_conclusions=MAX_CONCLUSIONS_PER_RESULT,
+        ),
         chat_id=task_state["chat_id"],
         request=load_request(
             worker_dependencies.repositories.messages,

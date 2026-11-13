@@ -15,7 +15,7 @@ MEMORY_VERSION = "2"
 # The stage prompt file each stage uses; its name is the version written to context_version.
 _STAGE_PROMPTS: dict[Stage, str] = {
     Stage.PLAN: "plan.6",
-    Stage.EXECUTE: "execute.9",
+    Stage.EXECUTE: "execute.10",
     Stage.COMPRESS: "compress.2",
     Stage.SUMMARY: "summary.1",
     Stage.CITE: "cite.1",

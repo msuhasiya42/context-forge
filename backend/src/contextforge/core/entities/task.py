@@ -9,8 +9,11 @@ from contextforge.core.entities import Entity
 from contextforge.core.llm.fit import TRIM
 from contextforge.core.values import ArtifactRef, EvidenceRef
 
-MAX_FACTS_PER_RESULT = 6
-MAX_CONCLUSIONS_PER_RESULT = 3
+# Raised from 6 and 3 (13 Nov 2026): a FRAMES question can need facts from up to 15 pages, and
+# DeepResearch Bench scores supported citations. Each fact costs about 1/5 of a cite call; the
+# research reserve (round_budget) counts on this cap.
+MAX_FACTS_PER_RESULT = 12
+MAX_CONCLUSIONS_PER_RESULT = 5
 MAX_STRUCTURED_LIST_ENTRIES = 50
 
 

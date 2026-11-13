@@ -18,7 +18,7 @@ def _fact(i: int) -> dict:
 def test_researcher_result_with_invented_fields_and_too_many_facts_is_kept():
     answer = {
         "summary": "s",
-        "facts": [_fact(i) for i in range(11)],
+        "facts": [_fact(i) for i in range(MAX_FACTS_PER_RESULT + 5)],
         "conclusions": [
             {"text": "c", "supportingFacts": [0], "staged": True, "nativeElement": {}},
         ],
@@ -31,7 +31,7 @@ def test_researcher_result_with_invented_fields_and_too_many_facts_is_kept():
     assert [f.text for f in result.facts] == [f"fact {i}" for i in range(MAX_FACTS_PER_RESULT)]
     assert result.conclusions[0].supporting_facts == [0]
     assert fixes == [
-        f"kept the first {MAX_FACTS_PER_RESULT} of 11 facts",
+        f"kept the first {MAX_FACTS_PER_RESULT} of {MAX_FACTS_PER_RESULT + 5} facts",
         "dropped unknown field conclusions.0.staged",
         "dropped unknown field conclusions.0.nativeElement",
         "dropped unknown field sessionId",
