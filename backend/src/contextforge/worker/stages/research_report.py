@@ -19,7 +19,7 @@ from contextforge.core.entities.message import Claim, ReportBody
 from contextforge.core.entities.model_call import Stage
 from contextforge.core.llm.base import ModelRequest
 from contextforge.core.llm.errors import ModelError
-from contextforge.core.llm.fit import fit_to_schema
+from contextforge.core.llm.fit import read_answer
 from contextforge.core.state import RequestState
 from contextforge.core.values import LocatorKind
 from contextforge.worker.dependencies import WorkerDependencies
@@ -81,10 +81,7 @@ def compose_research(
                 max_tokens=4000,
             )
         )
-        answer, fixes = fit_to_schema(ResearchDraft, response.structured)
-        if fixes:
-            logger.info("research draft fitted to schema: %s", "; ".join(fixes))
-        draft = ResearchDraft.model_validate(answer)
+        draft = read_answer(ResearchDraft, response.structured, "research draft")
     except (ModelError, ValidationError) as exc:
         logger.warning(
             "research draft unavailable: %s",

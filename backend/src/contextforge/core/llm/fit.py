@@ -13,12 +13,25 @@ the stage falls back. Everything else (a missing field, a wrong type, a bad enum
 unmarked field over its limit) is left for validation to reject.
 """
 
+import logging
 import types
 from typing import Any, Union, get_args, get_origin
 
 from annotated_types import MaxLen
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
+
+logger = logging.getLogger(__name__)
+
+
+def read_answer[Model: BaseModel](schema: type[Model], answer: Any, what: str) -> Model:
+    """A model's structured ``answer`` as ``schema``: fitted first (``fit_to_schema``), each
+    fix logged under ``what``, then validated. Every stage reads its model's answer through
+    this one door. Raises ``ValidationError`` when the answer still breaks the schema."""
+    fitted, fixes = fit_to_schema(schema, answer)
+    if fixes:
+        logger.info("%s fitted to schema: %s", what, "; ".join(fixes))
+    return schema.model_validate(fitted)
 
 
 class Trim:

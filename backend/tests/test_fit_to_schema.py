@@ -74,3 +74,30 @@ def test_report_text_a_user_reads_is_never_cut_so_the_draft_falls_back():
     assert fitted["sections"][0]["paragraphs"][0]["text"] == paragraph["text"]
     with pytest.raises(ValidationError):
         ResearchDraft.model_validate(fitted)
+
+
+def test_plan_and_lead_answers_with_invented_fields_are_read_too():
+    """The planner and the lead read their answers through the same door as the other
+    stages: an extra field Gemini adds no longer fails a plan or a review."""
+    from contextforge.core.llm.fit import read_answer
+    from contextforge.worker.planner import LeadDecision, PlannerOutput
+
+    decision = read_answer(
+        LeadDecision,
+        {"action": "complete_task", "reason": "enough", "sessionId": "abc"},
+        "lead decision",
+    )
+    question = read_answer(
+        PlannerOutput,
+        {
+            "kind": "clarification",
+            "goal": "g",
+            "question": "Which year?",
+            "nextAction": "Ask.",
+            "staged": True,
+        },
+        "plan",
+    )
+
+    assert decision.action == "complete_task" and decision.reason == "enough"
+    assert question.question == "Which year?"

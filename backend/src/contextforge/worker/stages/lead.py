@@ -23,6 +23,7 @@ from contextforge.core.entities.model_call import Stage
 from contextforge.core.entities.task import Task, TaskKind
 from contextforge.core.llm.base import ModelRequest
 from contextforge.core.llm.errors import ModelError
+from contextforge.core.llm.fit import read_answer
 from contextforge.core.logging import request_context
 from contextforge.core.state import RequestState
 from contextforge.worker.dependencies import WorkerDependencies
@@ -198,7 +199,7 @@ def _call_lead(
     answer, fixes = read_lead_leniently(response.structured, datasets)
     if fixes:
         logger.warning("lead answer read leniently: %s", "; ".join(fixes))
-    return LeadDecision.model_validate(answer)
+    return read_answer(LeadDecision, answer, "lead decision")
 
 
 def _review_input(

@@ -59,7 +59,7 @@ from contextforge.core.llm.base import (
     ToolSpec,
 )
 from contextforge.core.llm.errors import ModelError
-from contextforge.core.llm.fit import fit_to_schema
+from contextforge.core.llm.fit import read_answer
 from contextforge.core.logging import request_context
 from contextforge.core.repositories.base import StaleStatusError
 from contextforge.core.state import Conclusion, Fact, RequestState, TaskState
@@ -721,10 +721,7 @@ def _parse_result(response: ModelResponse, task: Task, produced: list[str]) -> T
     (``fit_to_schema``); raises ``ValueError`` (``ValidationError`` included) when the answer
     still breaks it.
     """
-    answer, fixes = fit_to_schema(TaskResult, response.structured)
-    if fixes:
-        logger.info("result fitted to schema: %s", "; ".join(fixes))
-    result = TaskResult.model_validate(answer)
+    result = read_answer(TaskResult, response.structured, "result")
     validate_structured_data(task.kind, result.structured_data)
     citable = [*task.input_artifact_ids, *produced]
     grounded = [i for i, fact in enumerate(result.facts) if _is_grounded(fact, citable)]

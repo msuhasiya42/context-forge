@@ -21,7 +21,7 @@ from contextforge.core.entities.message import ReportBody
 from contextforge.core.entities.model_call import Stage
 from contextforge.core.llm.base import ModelRequest
 from contextforge.core.llm.errors import ModelError
-from contextforge.core.llm.fit import TRIM, fit_to_schema
+from contextforge.core.llm.fit import TRIM, read_answer
 from contextforge.core.state import Fact, RequestState
 from contextforge.worker.dependencies import WorkerDependencies
 from contextforge.worker.stages.citation_checks import (
@@ -122,10 +122,7 @@ def review_statement_support(
                 request_state["request_message_id"],
                 memory_version=request_state["memory"]["version"],
             ).invoke(request)
-            answer, fixes = fit_to_schema(SupportReview, response.structured)
-            if fixes:
-                logger.info("support review fitted to schema: %s", "; ".join(fixes))
-            reviewed = SupportReview.model_validate(answer)
+            reviewed = read_answer(SupportReview, response.structured, "support review")
         except (ModelError, ValidationError) as exc:
             logger.warning(
                 "support review unavailable: %s",

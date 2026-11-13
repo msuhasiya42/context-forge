@@ -33,6 +33,7 @@ from contextforge.core.entities.task import Task, TaskStatus
 from contextforge.core.ids import derived_id, new_ulid, now_iso
 from contextforge.core.llm.base import ModelRequest, ModelResponse
 from contextforge.core.llm.errors import ModelError
+from contextforge.core.llm.fit import read_answer
 from contextforge.core.logging import request_context
 from contextforge.core.services.credentials import contains_credential
 from contextforge.core.services.memory import user_timezone
@@ -399,7 +400,7 @@ def _call_planner(
     datasets = {s.artifact_id for s in inputs.sources if s.kind == ArtifactKind.DATASET}
     answer, fixes = read_plan_leniently(response.structured, datasets)
     _note_fixes(worker_dependencies, request_state["request_message_id"], response, fixes)
-    output, inferred = with_inferred_dependencies(PlannerOutput.model_validate(answer))
+    output, inferred = with_inferred_dependencies(read_answer(PlannerOutput, answer, "plan"))
     _note_fixes(worker_dependencies, request_state["request_message_id"], response, inferred)
     return output
 
