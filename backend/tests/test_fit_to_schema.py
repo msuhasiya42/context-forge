@@ -4,8 +4,10 @@ whole answer, and real schema breaks still do."""
 import pytest
 from pydantic import ValidationError
 
-from contextforge.core.entities.task import MAX_FACTS_PER_RESULT, TaskResult
+from contextforge.core.entities.task import MAX_FACTS_PER_RESULT, Task
+from contextforge.core.llm.base import ModelResponse
 from contextforge.core.llm.fit import fit_to_schema
+from contextforge.worker.stages.execute import _parse_result
 from contextforge.worker.stages.review import SupportReview
 
 REF = {"artifactId": "A1", "locator": {"kind": "url", "value": "https://x.eu"}, "excerpt": "q"}
@@ -15,27 +17,36 @@ def _fact(i: int) -> dict:
     return {"text": f"fact {i}", "evidenceRefs": [REF]}
 
 
-def test_researcher_result_with_invented_fields_and_too_many_facts_is_kept():
+def test_ungrounded_facts_are_dropped_before_the_cap_so_grounded_ones_keep_their_places():
+    """Code review, 13 Nov 2026: capping first let ungrounded facts take the places of grounded
+    ones. 15 facts, #2, #5 and #7 citing nothing the task read: the 12 grounded ones are kept,
+    and a conclusion resting on facts past the old cut point survives, remapped."""
+    task = Task(
+        task_id="t1",
+        request_message_id="r1",
+        kind="web_search",
+        goal="g",
+        input_artifact_ids=["A1"],
+        status="RUNNING",
+        attempt=1,
+        created_at="2026-11-13T00:00:00Z",
+        updated_at="2026-11-13T00:00:00Z",
+    )
+    facts = [_fact(i) for i in range(MAX_FACTS_PER_RESULT + 3)]
+    for i in (2, 5, 7):
+        facts[i]["evidenceRefs"] = [{**REF, "artifactId": "never-read"}]
     answer = {
         "summary": "s",
-        "facts": [_fact(i) for i in range(MAX_FACTS_PER_RESULT + 5)],
-        "conclusions": [
-            {"text": "c", "supportingFacts": [0], "staged": True, "nativeElement": {}},
-        ],
+        "facts": facts,
+        "conclusions": [{"text": "c", "supportingFacts": [13, 14], "staged": True}],
         "sessionId": "abc",
     }
 
-    fitted, fixes = fit_to_schema(TaskResult, answer)
-    result = TaskResult.model_validate(fitted)
+    result = _parse_result(ModelResponse(structured=answer), task, [])
 
-    assert [f.text for f in result.facts] == [f"fact {i}" for i in range(MAX_FACTS_PER_RESULT)]
-    assert result.conclusions[0].supporting_facts == [0]
-    assert fixes == [
-        f"kept the first {MAX_FACTS_PER_RESULT} of {MAX_FACTS_PER_RESULT + 5} facts",
-        "dropped unknown field conclusions.0.staged",
-        "dropped unknown field conclusions.0.nativeElement",
-        "dropped unknown field sessionId",
-    ]
+    kept = [i for i in range(MAX_FACTS_PER_RESULT + 3) if i not in (2, 5, 7)]
+    assert [f.text for f in result.facts] == [f"fact {i}" for i in kept]
+    assert result.conclusions[0].supporting_facts == [10, 11]
 
 
 def test_support_review_reason_that_thinks_out_loud_is_cut_not_rejected():

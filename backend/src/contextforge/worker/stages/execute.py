@@ -48,6 +48,7 @@ from contextforge.core.entities.task import (
     TaskStatus,
     validate_structured_data,
 )
+from contextforge.core.entities.task import Conclusion as ResultConclusion
 from contextforge.core.entities.task import Fact as ResultFact
 from contextforge.core.ids import now_iso
 from contextforge.core.llm.base import (
@@ -713,22 +714,35 @@ def _ai_message(response: ModelResponse) -> AIMessage:
     return AIMessage(content=response.text or "", tool_calls=calls, additional_kwargs=extra)
 
 
+class _UncappedResult(TaskResult):
+    """A TaskResult read before its caps apply, so facts are filtered before they are counted."""
+
+    facts: list[ResultFact] = []
+    conclusions: list[ResultConclusion] = []
+
+
 def _parse_result(response: ModelResponse, task: Task, produced: list[str]) -> TaskResult:
     """The response's TaskResult, keeping only facts grounded in the task's own inputs or in
     ``produced``: what its tools saved, and the evidence its dependencies cite.
 
-    Unknown fields, extra facts and over-long strings are fitted to the schema first
-    (``fit_to_schema``); raises ``ValueError`` (``ValidationError`` included) when the answer
-    still breaks it.
+    Ungrounded facts are dropped before the caps apply, so the first ``MAX_FACTS_PER_RESULT``
+    grounded facts are kept (code review, 13 Nov 2026: capping first let ungrounded facts take
+    the places of grounded ones). A conclusion resting on a dropped fact is withheld; past
+    ``MAX_CONCLUSIONS_PER_RESULT`` the first are kept. Raises ``ValueError``
+    (``ValidationError`` included) when the answer breaks the result schema.
     """
-    result = read_answer(TaskResult, response.structured, "result")
+    result = read_answer(_UncappedResult, response.structured, "result")
     validate_structured_data(task.kind, result.structured_data)
     citable = [*task.input_artifact_ids, *produced]
     grounded = [i for i, fact in enumerate(result.facts) if _is_grounded(fact, citable)]
     if len(grounded) < len(result.facts):
         dropped = len(result.facts) - len(grounded)
         logger.info("dropped %d facts that cite no task input", dropped)
-    return _keeping_facts(result, grounded)
+    if len(grounded) > MAX_FACTS_PER_RESULT:
+        logger.info("kept the first %d of %d grounded facts", MAX_FACTS_PER_RESULT, len(grounded))
+    kept = _keeping_facts(result, grounded[:MAX_FACTS_PER_RESULT])
+    capped = kept.model_copy(update={"conclusions": kept.conclusions[:MAX_CONCLUSIONS_PER_RESULT]})
+    return TaskResult.model_validate(capped.model_dump(by_alias=True))
 
 
 def _keeping_facts(result: TaskResult, kept: list[int]) -> TaskResult:
