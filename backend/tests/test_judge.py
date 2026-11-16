@@ -197,3 +197,24 @@ def test_the_judge_and_research_routes_are_valid_and_the_core_suite_is_well_form
     assert session.spent_usd() == pytest.approx(1_000 * 0.64e-6 + 100 * 1.91e-6)
     [call] = session.calls.list_by_request(session.session_id)
     assert call.model == "bedrock/deepseek.v3.2" and call.stage == Stage.JUDGE
+
+
+def test_the_judge_estimate_counts_thinking_at_the_output_price():
+    """Thinking is billed as output; an estimate without it read about a fifth low."""
+    from contextforge.core.llm.config import ModelRoute
+    from contextforge.evals.judge_client import (
+        ESTIMATE_INPUT_TOKENS_PER_RUN,
+        ESTIMATE_OUTPUT_TOKENS_PER_RUN,
+        ESTIMATE_THINKING_PER_OUTPUT,
+        estimate_judge_usd,
+    )
+
+    models = load_models_config()
+    row = models.prices["gemini-3.5-flash-lite"]
+    estimate = estimate_judge_usd(models, 2, route=ModelRoute("gemini-3.5-flash-lite"))
+
+    output = ESTIMATE_OUTPUT_TOKENS_PER_RUN * (1 + ESTIMATE_THINKING_PER_OUTPUT)
+    expected = 2 * (
+        ESTIMATE_INPUT_TOKENS_PER_RUN * row["inputPerMTok"] + output * row["outputPerMTok"]
+    )
+    assert estimate == pytest.approx(expected / 1e6)

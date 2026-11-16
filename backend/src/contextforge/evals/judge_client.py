@@ -35,6 +35,9 @@ _INPUT_CAP_TOKENS = 32_000
 # estimate printed before any live call; the recorded ModelCalls give the real figure.
 ESTIMATE_INPUT_TOKENS_PER_RUN = 30_000
 ESTIMATE_OUTPUT_TOKENS_PER_RUN = 3_000
+# Thinking per visible output token, billed as output: 6,352 thinking to 8,932 visible on the
+# live run of 13 Nov 2026 (request 01M79ZBGKWJJQDJ67026FBPPM8), rounded up.
+ESTIMATE_THINKING_PER_OUTPUT = 0.75
 
 
 class DirectoryBlobs:
@@ -178,9 +181,11 @@ def estimate_judge_usd(
     output_tokens_per_run: int = ESTIMATE_OUTPUT_TOKENS_PER_RUN,
 ) -> float:
     """The assumed judge spend for ``runs`` judged runs at the prices of ``route``'s primary
-    (default: the judge stage's)."""
+    (default: the judge stage's), thinking included at the output price."""
+    output = output_tokens_per_run * runs
     usage = Usage(
         input_tokens=input_tokens_per_run * runs,
-        output_tokens=output_tokens_per_run * runs,
+        output_tokens=output,
+        thinking_tokens=round(output * ESTIMATE_THINKING_PER_OUTPUT),
     )
     return cost_usd(models.prices, (route or judge_route(models)).primary, usage) or 0.0
