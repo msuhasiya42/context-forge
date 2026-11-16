@@ -164,10 +164,33 @@ def chat_payload(request: ModelRequest, reasoning_effort: str | None = None) -> 
 def _function(name: str, description: str, schema: dict[str, Any]) -> dict[str, Any]:
     # Local refs inlined, as for Bedrock: the compatibility layer's schema support is narrower
     # than OpenAI's and undocumented.
+    parameters = _without_nested_max_items(nova_schema(schema))
     return {
         "type": "function",
-        "function": {"name": name, "description": description, "parameters": nova_schema(schema)},
+        "function": {"name": name, "description": description, "parameters": parameters},
     }
+
+
+def _without_nested_max_items(schema: Any, in_array: bool = False) -> Any:
+    """``schema`` without ``maxItems`` on any array inside another array's items.
+
+    Gemini answers HTTP 400 "Request contains an invalid argument" to a function schema with a
+    bounded array nested in a bounded array (16 Nov 2026, gemini-3.5-flash and -flash-lite:
+    the research draft's sections[<=8] > paragraphs[<=8] > claimIds[<=12] failed every time;
+    with maxItems only on the outer list it passed; minItems, minLength and maxLength were not
+    the cause). The limits still hold: the stage validates the answer against its own model.
+    """
+    if isinstance(schema, list):
+        return [_without_nested_max_items(item, in_array) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    is_array = schema.get("type") == "array"
+    kept = {
+        key: _without_nested_max_items(value, in_array or (is_array and key == "items"))
+        for key, value in schema.items()
+        if not (key == "maxItems" and in_array)
+    }
+    return kept
 
 
 def _message(message: BaseMessage) -> dict[str, Any]:

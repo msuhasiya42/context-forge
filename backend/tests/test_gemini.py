@@ -358,3 +358,25 @@ def test_thinking_hidden_in_the_total_is_recorded_and_billed_as_output():
 
     no_total = _usage({"prompt_tokens": 14, "completion_tokens": 1})
     assert no_total is not None and no_total.thinking_tokens is None
+
+
+def test_a_bounded_list_inside_a_bounded_list_is_sent_without_its_bound():
+    """Gemini answered HTTP 400 to the research draft schema (sections > paragraphs > claimIds,
+    each with maxItems) on every live run; only the outer bound is sent. The researcher's
+    schema, whose only maxItems is on its outer list, is sent unchanged."""
+    from contextforge.core.entities.task import MAX_FACTS_PER_RESULT, TaskResult
+    from contextforge.infra.gemini import chat_payload
+    from contextforge.worker.stages.research_report import ResearchDraft
+
+    def parameters(schema):
+        request = ModelRequest(
+            stage=Stage.REPORT, model="m", system=[], messages=[], output_schema=schema
+        )
+        return chat_payload(request)["tools"][-1]["function"]["parameters"]
+
+    draft = parameters(ResearchDraft)["properties"]["sections"]
+    paragraphs = draft["items"]["properties"]["paragraphs"]
+    assert draft["maxItems"] == 8 and "maxItems" not in paragraphs
+    assert "maxItems" not in paragraphs["items"]["properties"]["claimIds"]
+    assert paragraphs["minItems"] == 1  # only maxItems is dropped
+    assert parameters(TaskResult)["properties"]["facts"]["maxItems"] == MAX_FACTS_PER_RESULT
