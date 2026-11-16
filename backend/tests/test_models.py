@@ -527,3 +527,25 @@ def test_settings_override_the_primary_and_the_fallbacks_of_their_stages() -> No
     assert routes[Stage.PLAN] == routes[Stage.LEAD] == routes[Stage.CITE] == expected_plan
     assert routes[Stage.EXECUTE] == config.stages["execute"].route  # empty keeps the config
     assert routes[Stage.COMPRESS] == config.stages["compress"].route
+
+
+def test_a_request_refused_as_invalid_costs_nothing_but_a_content_filter_stop_is_charged() -> None:
+    """Live, 13 Nov 2026: Gemini answered the report call HTTP 400 ("invalid argument") and it
+    was charged the $0.05 reserve while Google billed nothing. A request refused before
+    generation costs $0 and is no call against the budget; a content-filter stop, which
+    follows generation, still holds the reserve."""
+    from contextforge.core.llm.errors import ModelRejected, ModelRequestInvalid
+    from contextforge.core.llm.recording import refused_before_generation
+
+    pro = "apac.amazon.nova-pro-v1:0"
+    model = ByModel({pro: [ModelRequestInvalid("HTTP 400"), ModelRejected("content_filter")]})
+    worker_dependencies = _capped_deps(model, 0.25, call_reserve_usd=0.05, model_retries=0)
+    worker_dependencies.routes = {Stage.PLAN: ModelRoute(pro, ())}
+    request = ModelRequest(stage="plan", model=pro, system=[], messages=[], max_tokens=4000)
+    for _ in range(2):
+        with pytest.raises(ModelRejected):
+            worker_dependencies.model_for("m1").invoke(request)
+
+    invalid, filtered = worker_dependencies.repositories.model_calls.list_by_request("m1")
+    assert invalid.estimated_cost_usd == 0.0 and refused_before_generation(invalid)
+    assert filtered.estimated_cost_usd == 0.05 and not refused_before_generation(filtered)

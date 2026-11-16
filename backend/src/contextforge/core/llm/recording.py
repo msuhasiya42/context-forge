@@ -12,6 +12,7 @@ from contextforge.core.llm.errors import (
     ModelAccessDenied,
     ModelError,
     ModelOverloaded,
+    ModelRequestInvalid,
     ModelThrottled,
     ModelTimeout,
     ModelUnreachable,
@@ -25,10 +26,18 @@ PriceTable = Mapping[str, Mapping[str, float]]
 # The usage of a call that never reached the provider: known, and zero.
 _NOT_SENT = Usage(input_tokens=0, output_tokens=0)
 # Failures the provider raises before it generates anything: no connection was made, the call
-# was throttled (429) or refused as overloaded (503), or the account may not invoke the model.
+# was throttled (429) or refused as overloaded (503), the account may not invoke the model, or
+# the request itself was refused as invalid (HTTP 400: live 13 Nov 2026, charged the reserve
+# while Google billed nothing).
 # Such an attempt used no tokens, so a fallback that follows it does not leave a reserve charged
 # behind, and it does not count toward the request's call budget (``refused_before_generation``).
-_NEVER_GENERATED = (ModelUnreachable, ModelOverloaded, ModelThrottled, ModelAccessDenied)
+_NEVER_GENERATED = (
+    ModelUnreachable,
+    ModelOverloaded,
+    ModelThrottled,
+    ModelAccessDenied,
+    ModelRequestInvalid,
+)
 
 
 def price_row(prices: PriceTable, model: str) -> Mapping[str, float] | None:

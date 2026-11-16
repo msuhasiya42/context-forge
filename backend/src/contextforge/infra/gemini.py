@@ -33,6 +33,7 @@ from contextforge.core.llm.errors import (
     ModelError,
     ModelOverloaded,
     ModelRejected,
+    ModelRequestInvalid,
     ModelThrottled,
     ModelUnavailable,
     ModelUnreachable,
@@ -217,7 +218,7 @@ def http_error(response: httpx.Response) -> ModelError:
     if status in {401, 403}:
         return ModelAccessDenied(f"{detail} (check CONTEXTFORGE_GEMINI_API_KEY)")
     if status == 400:
-        return ModelRejected(detail)
+        return ModelRequestInvalid(detail)
     return ModelError(detail)
 
 

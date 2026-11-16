@@ -49,6 +49,12 @@ class ModelRejected(ModelError):
     """The provider refused the content: a content filter or guardrail stopped the response."""
 
 
+class ModelRequestInvalid(ModelRejected):
+    """The provider refused the request itself before generating anything (Gemini HTTP 400,
+    "Request contains an invalid argument"). Nothing was generated, so nothing was billed;
+    a content-filter stop, which follows generation, stays a plain ``ModelRejected``."""
+
+
 class ModelMalformed(ModelError):
     """The provider stopped on output it could not form (Nova's malformed_tool_use on a nested
     tool schema). The same call often succeeds on another try, so it is retried once."""
