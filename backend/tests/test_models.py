@@ -188,10 +188,12 @@ def test_models_config_loads_the_shipped_routes_each_model_priced() -> None:
     assert config.price_version == "2026-11-07"
     flash, lite = "gemini-3.5-flash", "gemini-3.5-flash-lite"
     for stage in ("plan", "lead", "report", "judge"):
-        assert config.stages[stage].route == ModelRoute(flash, (lite,))
+        assert _models(config.stages[stage].route) == (flash, (lite,))
     for stage in ("execute", "cite", "compress", "summary"):
-        assert config.stages[stage].route == ModelRoute(lite, (flash,))
-    assert config.stages["plan"].effort == "medium" and config.stages["compress"].max_tokens == 3000
+        assert _models(config.stages[stage].route) == (lite, (flash,))
+    assert config.stages["plan"].effort == "medium" and config.stages["compress"].max_tokens == 1000
+    # Each route carries its stage's output cap, which the router sets on every call.
+    assert config.stages["report"].route.max_tokens == config.stages["report"].max_tokens
     routed = {m for stage in config.stages.values() for m in (stage.model, *stage.fallbacks)}
     assert [m for m in routed if price_row(config.prices, m) is None] == []
     assert config.prices[flash] == {
@@ -438,7 +440,7 @@ def test_deadline_refuses_a_call_once_the_segment_has_run_past_it() -> None:
 
 def test_prompt_version_mapping() -> None:
     stages = (Stage.PLAN, Stage.EXECUTE, Stage.COMPRESS, Stage.CITE)
-    assert [prompt_version(s) for s in stages] == ["plan.6", "execute.10", "compress.2", "cite.1"]
+    assert [prompt_version(s) for s in stages] == ["plan.6", "execute.11", "compress.2", "cite.2"]
 
 
 def test_load_prompt_reads_file() -> None:
@@ -524,7 +526,11 @@ def test_settings_override_the_primary_and_the_fallbacks_of_their_stages() -> No
     expected_plan = ModelRoute(
         "global.moonshotai.kimi-k3.1", ("deepseek.v3.2", "apac.amazon.nova-pro-v1:0")
     )
-    assert routes[Stage.PLAN] == routes[Stage.LEAD] == routes[Stage.CITE] == expected_plan
+    planner_routes = [routes[s] for s in (Stage.PLAN, Stage.LEAD, Stage.CITE)]
+    assert {_models(r) for r in planner_routes} == {_models(expected_plan)}
+    assert [r.max_tokens for r in planner_routes] == [
+        config.stages[s].max_tokens for s in ("plan", "lead", "cite")
+    ]  # an override changes the models, never the stage's output cap
     assert routes[Stage.EXECUTE] == config.stages["execute"].route  # empty keeps the config
     assert routes[Stage.COMPRESS] == config.stages["compress"].route
 
@@ -549,3 +555,27 @@ def test_a_request_refused_as_invalid_costs_nothing_but_a_content_filter_stop_is
     invalid, filtered = worker_dependencies.repositories.model_calls.list_by_request("m1")
     assert invalid.estimated_cost_usd == 0.0 and refused_before_generation(invalid)
     assert filtered.estimated_cost_usd == 0.05 and not refused_before_generation(filtered)
+
+
+def _models(route: ModelRoute) -> tuple[str, tuple[str, ...]]:
+    return route.primary, route.fallbacks
+
+
+def test_the_router_sends_each_call_with_its_stage_output_cap() -> None:
+    """16 Nov 2026: config/models.yaml maxTokens was read only by the judge; research stages
+    sent their code's own caps. The router now sets the stage's cap on every call it routes,
+    before admission, so the reserve is priced at the cap that is sent."""
+    from contextforge.worker.routing import ModelCooldown, RoutedModel
+
+    seen: list[int] = []
+
+    class Echo:
+        def invoke(self, request: ModelRequest) -> ModelResponse:
+            seen.append(request.max_tokens)
+            return ModelResponse(text="ok")
+
+    routes = {Stage.REPORT: ModelRoute("m", (), max_tokens=12_000)}
+    routed = RoutedModel(Echo(), routes, ModelCooldown())
+    routed.invoke(ModelRequest(stage=Stage.REPORT, model="m", system=[], messages=[]))
+    routed.invoke(ModelRequest(stage=Stage.PLAN, model="m", system=[], messages=[], max_tokens=9))
+    assert seen == [12_000, 9]

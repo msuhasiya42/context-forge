@@ -15,6 +15,9 @@ class ModelRoute:
 
     primary: str
     fallbacks: tuple[str, ...] = ()
+    # The stage's output token cap (config/models.yaml maxTokens), set on every call it routes;
+    # Gemini counts thinking against it. None leaves the request's own.
+    max_tokens: int | None = None
 
 
 class StageConfig(Entity):
@@ -26,7 +29,7 @@ class StageConfig(Entity):
 
     @property
     def route(self) -> ModelRoute:
-        return ModelRoute(self.model, tuple(self.fallbacks))
+        return ModelRoute(self.model, tuple(self.fallbacks), self.max_tokens)
 
 
 class ModelsConfig(Entity):

@@ -100,7 +100,7 @@ def stage_routes(models: ModelsConfig, settings: Settings) -> dict[Stage, ModelR
         for stage in stages:
             route = routes[stage]
             routes[stage] = ModelRoute(
-                model or route.primary, _model_ids(fallbacks) or route.fallbacks
+                model or route.primary, _model_ids(fallbacks) or route.fallbacks, route.max_tokens
             )
     return routes
 

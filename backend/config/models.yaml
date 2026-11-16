@@ -42,43 +42,48 @@ prices:
 # CONTEXTFORGE_GEMINI_API_KEY while a stage routes to Gemini.
 # To switch back to Bedrock: delete this `stages:` block and uncomment the Bedrock profile below.
 # The judge then still grades on Gemini, of another model family than the research stages.
+# maxTokens is each call's output cap, thinking included on Gemini, applied by the router to
+# every call of the stage (since 16 Nov 2026; before, research stages ignored it and sent their
+# code's own caps, the values below). Each call reserves its worst case against
+# CONTEXTFORGE_REQUEST_MAX_USD: report at 12,000 on gemini-3.5-flash reserves about $0.11, which
+# with a $0.25 cap refuses the report after a typical round of research. Raise with the cap.
 stages:
   plan:
     model: "gemini-3.5-flash"
     fallbacks: ["gemini-3.5-flash-lite"]
     effort: medium
-    maxTokens: 16000
+    maxTokens: 4000
   # The lead researcher's review between rounds (F16): the planner's route.
   lead:
     model: "gemini-3.5-flash"
     fallbacks: ["gemini-3.5-flash-lite"]
     effort: medium
-    maxTokens: 16000
+    maxTokens: 4000
   execute:
     model: "gemini-3.5-flash-lite"
     fallbacks: ["gemini-3.5-flash"]
     effort: medium
-    maxTokens: 8000
+    maxTokens: 4000
   cite:
     model: "gemini-3.5-flash-lite"
     fallbacks: ["gemini-3.5-flash"]
     effort: low
-    maxTokens: 6000
+    maxTokens: 2000
   compress:
     model: "gemini-3.5-flash-lite"
     fallbacks: ["gemini-3.5-flash"]
     effort: low
-    maxTokens: 3000
+    maxTokens: 1000
   summary:
     model: "gemini-3.5-flash-lite"
     fallbacks: ["gemini-3.5-flash"]
     effort: low
-    maxTokens: 2000
+    maxTokens: 400
   report:
     model: "gemini-3.5-flash"
     fallbacks: ["gemini-3.5-flash-lite"]
     effort: medium
-    maxTokens: 12000
+    maxTokens: 4000
   # The offline eval judge (src/contextforge/evals/judge.py), never called inside a user
   # request. With the Gemini profile it shares its models with the research stages; the eval
   # CLI warns that it then grades its own pipeline's model family.

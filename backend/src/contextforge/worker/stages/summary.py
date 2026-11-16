@@ -26,7 +26,6 @@ from contextforge.worker.stages.execute import TaskOutcome
 logger = logging.getLogger(__name__)
 
 # About 120 words asked for, at most 1.5 tokens a word in English, with room for numbers.
-SUMMARY_MAX_TOKENS = 400
 # The prompt asks for at most 120 words; a text this long is no summary.
 MAX_SUMMARY_WORDS = 160
 
@@ -122,7 +121,6 @@ def _written_summary(
         model=worker_dependencies.model_id(Stage.SUMMARY),
         system=[request_state["memory"]["text"], load_prompt(prompt_version(Stage.SUMMARY))],
         messages=[HumanMessage(_summary_input(request_state["goal"], body, not_answered))],
-        max_tokens=SUMMARY_MAX_TOKENS,
     )
     try:
         response = model.invoke(request)

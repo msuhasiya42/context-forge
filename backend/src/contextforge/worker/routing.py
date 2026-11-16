@@ -61,6 +61,10 @@ class RoutedModel:
         self._cooldown = cooldown
 
     def invoke(self, request: ModelRequest) -> ModelResponse:
+        route = self._routes.get(request.stage)
+        if route is not None and route.max_tokens is not None:
+            # Before admission, so the call's worst-case reserve is priced at the cap it is sent.
+            request = request.model_copy(update={"max_tokens": route.max_tokens})
         *others, last = self._cooldown.order(self._candidates(request))
         for model in others:
             try:
