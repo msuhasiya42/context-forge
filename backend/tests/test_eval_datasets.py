@@ -115,3 +115,12 @@ def test_a_push_that_stopped_halfway_is_reported_incomplete_not_unchanged():
         push(client, "cf-x", examples, meta)
     assert push(client, "cf-x", examples, meta, recreate=True) is True
     assert push(client, "cf-x", examples, meta) is False
+
+
+def test_a_new_handmade_edition_is_found_by_its_file_name(tmp_path):
+    from contextforge.evals.harness.datasets import handmade_names
+
+    for name in ("cf-handmade.jsonl", "cf-handmade-2.jsonl", "cf-frames-dev-20.jsonl"):
+        (tmp_path / name).write_text("{}\n", encoding="utf-8")
+
+    assert handmade_names(tmp_path) == ["cf-handmade", "cf-handmade-2"]

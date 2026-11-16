@@ -22,6 +22,10 @@ Example shapes:
 - DRB: inputs `{question}`; outputs `{reference_report, dimension_weights, criteria}` (the benchmark's own per-task criteria and weights); metadata `{case_id, task_id, domain}`.
 - Handmade: inputs `{question}`; outputs `{answer, required_parts}`; metadata `{case_id, written, origin, gold_sources}`.
 
+To add a hand-written case, copy the newest `cf-handmade*.jsonl` to the next edition
+(`cf-handmade-2.jsonl`, then `-3`), add the case, and run `push`: the edition is created as its
+own dataset. Never edit an edition already pushed; push refuses a changed one.
+
 FRAMES gold answers are as of the dataset's creation (2024), so a question about something that
 changed since can be answered "wrongly" by a correct, current report.
 

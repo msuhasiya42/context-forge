@@ -5,7 +5,8 @@ changed silently.
 - ``cf-drb-en-5``: 5 English DeepResearch Bench tasks from 5 topics (seed 42), with reference
   reports and the benchmark's own RACE criteria.
 - ``cf-handmade``: questions written by hand from live runs, with gold answers and the parts a
-  complete answer must cover. Edited only in its JSONL file, by a person.
+  complete answer must cover, one dataset per edition (cf-handmade, cf-handmade-2, ...): a
+  new case goes in a new edition file, never into one already pushed.
 
 Each dataset's JSONL hash is stored in its LangSmith metadata. Pushing a dataset that exists
 with a different hash is refused: a changed dataset gets a new name, so old scores stay
@@ -109,7 +110,15 @@ BUILDERS: dict[str, Callable[[], tuple[list[Example], dict[str, Any]]]] = {
     "cf-frames-dev-20": frames_examples,
     "cf-drb-en-5": drb_examples,
 }
-HANDMADE = "cf-handmade"
+# Hand-written datasets, one per edition: cf-handmade.jsonl, then cf-handmade-2.jsonl and so on.
+# Adding a case means a new edition file (the old cases plus the new); each edition is pushed as
+# its own dataset, so scores on an earlier edition stay tied to the cases they were measured on.
+HANDMADE_GLOB = "cf-handmade*.jsonl"
+
+
+def handmade_names(out_dir: Path = DATASETS_DIR) -> list[str]:
+    """Every hand-written edition in ``out_dir``, by dataset name, in name order."""
+    return sorted(path.stem for path in out_dir.glob(HANDMADE_GLOB))
 
 
 def build(out_dir: Path = DATASETS_DIR) -> list[Path]:
@@ -257,7 +266,7 @@ def main() -> None:
     if key is None:
         raise SystemExit("LANGSMITH_API_KEY is not set")
     client = Client(api_key=key.get_secret_value())
-    for name in [*BUILDERS, HANDMADE]:
+    for name in [*BUILDERS, *handmade_names()]:
         if args.command == "push":
             examples, meta = load_local(name)
             created = push(client, name, examples, meta, recreate=name in args.recreate)
