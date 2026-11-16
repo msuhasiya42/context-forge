@@ -29,23 +29,33 @@ from contextforge.worker.stages.review import review_statement_support
 logger = logging.getLogger(__name__)
 
 
+# The draft's limits, checked here and stated in the report prompt (report.2), so the model is
+# told what fails validation instead of finding out by failing it.
+MAX_SECTIONS = 8
+MAX_SECTION_PARAGRAPHS = 8
+MAX_PARAGRAPHS = 20
+MAX_HEADING_CHARS = 150
+MAX_PARAGRAPH_CHARS = 1600
+MAX_PARAGRAPH_CLAIMS = 12
+
+
 class ResearchParagraph(Entity):
-    text: str = Field(min_length=1, max_length=1600)
-    claim_ids: list[str] = Field(min_length=1, max_length=12)
+    text: str = Field(min_length=1, max_length=MAX_PARAGRAPH_CHARS)
+    claim_ids: list[str] = Field(min_length=1, max_length=MAX_PARAGRAPH_CLAIMS)
 
 
 class ResearchSection(Entity):
-    heading: str = Field(min_length=1, max_length=150)
-    paragraphs: list[ResearchParagraph] = Field(min_length=1, max_length=8)
+    heading: str = Field(min_length=1, max_length=MAX_HEADING_CHARS)
+    paragraphs: list[ResearchParagraph] = Field(min_length=1, max_length=MAX_SECTION_PARAGRAPHS)
 
 
 class ResearchDraft(Entity):
-    sections: list[ResearchSection] = Field(min_length=1, max_length=8)
+    sections: list[ResearchSection] = Field(min_length=1, max_length=MAX_SECTIONS)
 
     @model_validator(mode="after")
     def bounded(self) -> "ResearchDraft":
-        if sum(len(section.paragraphs) for section in self.sections) > 20:
-            raise ValueError("a research draft has at most 20 paragraphs")
+        if sum(len(section.paragraphs) for section in self.sections) > MAX_PARAGRAPHS:
+            raise ValueError(f"a research draft has at most {MAX_PARAGRAPHS} paragraphs")
         return self
 
 
@@ -62,7 +72,17 @@ def compose_research(
             ModelRequest(
                 stage=Stage.REPORT,
                 model=worker_dependencies.model_id(Stage.REPORT),
-                system=[load_prompt(prompt_version(Stage.REPORT))],
+                system=[
+                    load_prompt(
+                        prompt_version(Stage.REPORT),
+                        max_sections=MAX_SECTIONS,
+                        max_paragraphs=MAX_PARAGRAPHS,
+                        max_section_paragraphs=MAX_SECTION_PARAGRAPHS,
+                        max_heading_chars=MAX_HEADING_CHARS,
+                        max_paragraph_chars=MAX_PARAGRAPH_CHARS,
+                        max_paragraph_claims=MAX_PARAGRAPH_CLAIMS,
+                    )
+                ],
                 messages=[
                     HumanMessage(
                         json.dumps(
@@ -78,7 +98,6 @@ def compose_research(
                     )
                 ],
                 output_schema=ResearchDraft,
-                max_tokens=4000,
             )
         )
         draft = read_answer(ResearchDraft, response.structured, "research draft")

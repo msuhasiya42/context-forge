@@ -9,6 +9,7 @@ import json
 import logging
 import re
 from collections import Counter
+from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Literal
 
@@ -115,7 +116,6 @@ def review_statement_support(
             system=[load_prompt(prompt_version(Stage.CITE))],
             messages=[HumanMessage(json.dumps({"statements": batch}, ensure_ascii=False))],
             output_schema=SupportReview,
-            max_tokens=2000,
         )
         try:
             response = worker_dependencies.model_for(
@@ -142,14 +142,22 @@ def review_summary_and_conclusions(
     body: ReportBody,
     summary: str,
     worker_dependencies: WorkerDependencies,
+    not_answered: Sequence[str] = (),
 ) -> tuple[ReportBody, bool]:
-    """Check the summary and inferred assessments too; return whether the summary held."""
+    """Check the summary and inferred assessments too; return whether the summary held.
+
+    The summary is told to say which parts were not answered (summary prompt), so those
+    parts are part of its evidence: without them a correct summary was judged unsupported for
+    saying so (live, 13 Nov 2026)."""
     claims = {c.claim_id: c.text for c in body.claims}
     packets = [
         {
             "id": "summary",
             "text": summary,
-            "evidence": [{"text": c.text} for c in body.claims],
+            "evidence": [
+                *({"text": c.text} for c in body.claims),
+                *({"text": line} for line in not_answered),
+            ],
         }
     ]
     packets.extend(

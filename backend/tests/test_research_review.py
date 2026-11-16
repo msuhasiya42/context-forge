@@ -115,3 +115,58 @@ def test_summary_and_assessment_cannot_change_the_meaning_of_valid_findings() ->
     )
     assert not summary_held and reviewed.conclusions == []
     assert reviewed.uncertainties and body.conclusions  # Input is not rewritten in place.
+
+
+def test_the_summary_is_reviewed_with_the_parts_it_says_were_not_answered() -> None:
+    """Live, 13 Nov 2026: the summary prompt says to name unanswered parts, but the review saw
+    only the claims, so an honest "X was not answered" made the whole summary unsupported."""
+    import json as _json
+
+    from contextforge.core.entities.message import ReportBody
+    from contextforge.core.llm.base import ModelRequest, ModelResponse
+    from contextforge.worker.stages.review import review_summary_and_conclusions
+
+    sent: list[ModelRequest] = []
+
+    class Reviewer:
+        def invoke(self, request: ModelRequest) -> ModelResponse:
+            sent.append(request)
+            reviews = [{"id": "summary", "verdict": "supported", "reason": "listed"}]
+            return ModelResponse(structured={"reviews": reviews})
+
+    deps = make_deps(Reviewer())
+    state = {"request_message_id": "r1", "memory": {"version": "1"}, "chat_id": "c1"}
+    body = ReportBody(claims=[], inputs_consulted=[], uncertainties=[], coverage={})
+    _, held = review_summary_and_conclusions(
+        state, body, "The signatories were not answered.", deps, ["Not answered: Signatories"]
+    )
+
+    statements = _json.loads(sent[0].messages[0].content)["statements"]
+    assert held and {"text": "Not answered: Signatories"} in statements[0]["evidence"]
+
+
+def test_the_active_prompts_render_their_limits_with_no_placeholder_left() -> None:
+    from contextforge.core.context.prompts import load_prompt, prompt_version
+    from contextforge.core.entities.model_call import Stage
+    from contextforge.core.entities.task import MAX_CONCLUSIONS_PER_RESULT, MAX_FACTS_PER_RESULT
+    from contextforge.worker.stages import research_report as draft
+
+    report = load_prompt(
+        prompt_version(Stage.REPORT),
+        max_sections=draft.MAX_SECTIONS,
+        max_paragraphs=draft.MAX_PARAGRAPHS,
+        max_section_paragraphs=draft.MAX_SECTION_PARAGRAPHS,
+        max_heading_chars=draft.MAX_HEADING_CHARS,
+        max_paragraph_chars=draft.MAX_PARAGRAPH_CHARS,
+        max_paragraph_claims=draft.MAX_PARAGRAPH_CLAIMS,
+    )
+    execute = load_prompt(
+        prompt_version(Stage.EXECUTE),
+        max_facts=MAX_FACTS_PER_RESULT,
+        max_conclusions=MAX_CONCLUSIONS_PER_RESULT,
+    )
+    assert "{max_" not in report and "{max_" not in execute
+    assert f"under {draft.MAX_PARAGRAPH_CHARS} characters" in " ".join(report.split())
+    assert f"at most {MAX_FACTS_PER_RESULT} facts" in " ".join(execute.split())
+    for stage in (Stage.EXECUTE, Stage.CITE, Stage.REPORT):  # the old test topic is gone
+        assert "hallucination" not in load_prompt(prompt_version(stage))

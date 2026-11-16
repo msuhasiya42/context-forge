@@ -104,7 +104,11 @@ def write_report(
             and web_research
         ):
             body, summary_held = review_summary_and_conclusions(
-                request_state, report.report, summary, worker_dependencies
+                request_state,
+                report.report,
+                summary,
+                worker_dependencies,
+                _not_answered(task_outcomes),
             )
             if not summary_held:
                 summary = fallback_summary(task_outcomes, body)
