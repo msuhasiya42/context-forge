@@ -149,7 +149,8 @@ class RequestTracer:
 
     @contextmanager
     def task(self, request_state: RequestState, task_id: str) -> Iterator[None]:
-        """The run of one task, ``task:<kind>:<taskId>``, under the request's root."""
+        """The run of one task, ``task:<kind>:<taskId>``, under the innermost open stage (its
+        research round), else the request's root."""
         request_id = request_state["request_message_id"]
         kind = next(
             (e["kind"] for e in request_state["plan"] if e["task_id"] == task_id), "unknown"

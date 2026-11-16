@@ -26,3 +26,7 @@ frontend/dist/
 
 # Jupyter
 .ipynb_checkpoints/
+
+# Editor swap files
+*.swp
+*.swo
