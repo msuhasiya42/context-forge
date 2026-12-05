@@ -7,10 +7,12 @@ overwrite a newer state. Optional ``result``, ``failure_reason`` and ``searches`
 the stored field only when given. Updating a record that does not exist raises ``LookupError``.
 """
 
+from datetime import datetime
 from typing import Protocol
 
 from contextforge.core.entities.artifact import Artifact, ArtifactStatus
 from contextforge.core.entities.chat import Chat
+from contextforge.core.entities.integration import IntegrationConnection, IntegrationTool
 from contextforge.core.entities.message import Message, RequestMessage, RequestStatus
 from contextforge.core.entities.model_call import ModelCall
 from contextforge.core.entities.task import Task, TaskResult, TaskStatus
@@ -36,8 +38,10 @@ class MessageRepository(Protocol):
         """
         ...
 
-    def set_request_brief(self, chat_id: str, message_id: str, brief: str) -> None:
-        """Set the request's ``brief`` and nothing else, so a status written meanwhile (a
+    def set_request_research_brief(
+        self, chat_id: str, message_id: str, research_brief: str
+    ) -> None:
+        """Set the request's ``research_brief`` and nothing else, so a status written meanwhile (a
         cancel) is never overwritten. A missing request raises LookupError."""
         ...
 
@@ -141,3 +145,23 @@ class ChatRepository(Protocol):
 class UserRepository(Protocol):
     def save(self, user: User) -> None: ...
     def get(self, user_id: str) -> User | None: ...
+
+
+class IntegrationConnectionRepository(Protocol):
+    def get(self, user_id: str, integration_id: str) -> IntegrationConnection | None: ...
+
+    def save(self, connection: IntegrationConnection) -> None: ...
+
+    def delete(self, user_id: str, integration_id: str) -> None: ...
+
+
+class IntegrationToolRepository(Protocol):
+    def list_for(self, integration_id: str) -> list[IntegrationTool]: ...
+
+    def synced_at(self, integration_id: str) -> datetime | None: ...
+
+    def replace(
+        self, integration_id: str, tools: list[IntegrationTool], synced_at: datetime
+    ) -> None:
+        """Atomically replace the app's shared snapshot, including a successful empty list."""
+        ...

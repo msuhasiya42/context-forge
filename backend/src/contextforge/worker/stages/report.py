@@ -4,6 +4,7 @@ import logging
 from collections import Counter
 from dataclasses import dataclass
 
+from contextforge.core.context.tool_results import is_research_locator
 from contextforge.core.entities.message import (
     Claim,
     ClarificationMessage,
@@ -21,7 +22,7 @@ from contextforge.core.ids import derived_id, now_iso
 from contextforge.core.logging import request_context
 from contextforge.core.services.memory import user_timezone
 from contextforge.core.state import Conclusion, Fact, RequestState
-from contextforge.core.values import ArtifactRef, EvidenceRef, LocatorKind
+from contextforge.core.values import ArtifactRef, EvidenceRef
 from contextforge.worker.dependencies import WorkerDependencies
 from contextforge.worker.stages.citation_checks import (
     merge_duplicate_findings,
@@ -82,8 +83,8 @@ def write_report(
             cite_uncertainties,
             _answers(request_state, worker_dependencies),
         )
-        web_research = any(
-            ref.locator.kind == LocatorKind.URL
+        external_research = any(
+            is_research_locator(ref.locator.kind, ref.locator.value)
             for claim in report.report.claims
             for ref in claim.evidence_refs
         )
@@ -101,7 +102,7 @@ def write_report(
         if (
             worker_dependencies.settings is not None
             and worker_dependencies.settings.verify_web_claims
-            and web_research
+            and external_research
         ):
             body, summary_held = review_summary_and_conclusions(
                 request_state,
@@ -130,7 +131,7 @@ def write_report(
         if (
             worker_dependencies.settings is not None
             and worker_dependencies.settings.research_reports
-            and web_research
+            and external_research
         ):
             narrative = compose_research(request_state, report.report, worker_dependencies)
             worker_dependencies.tracer.annotate(
@@ -175,7 +176,9 @@ def write_report(
         worker_dependencies.repositories.messages.save(report)
         completed = any(o["status"] == TaskStatus.COMPLETED for o in task_outcomes)
         researched = any(p["kind"] == TaskKind.WEB_SEARCH for p in request_state["plan"]) or any(
-            ref.get("locator", {}).get("kind") == LocatorKind.URL
+            is_research_locator(
+                ref.get("locator", {}).get("kind", ""), ref.get("locator", {}).get("value", "")
+            )
             for outcome in task_outcomes
             for fact in outcome["facts"]
             for ref in fact["evidence_refs"]

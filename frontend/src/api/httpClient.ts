@@ -1,11 +1,14 @@
 import { streamRequest } from './stream';
-import { parseMemory } from './parse';
 import type { ApiClient } from './client';
 import { ApiError, invalidResponse } from './errors';
 import { parseRequestTrace, parseTranscript } from './parseTrace';
 import {
   parseApiError,
+  parseAuthorizationUrl,
   parseChat,
+  parseIntegrationTools,
+  parseIntegrations,
+  parseMemory,
   parseMessage,
   parsePageItems,
   parsePageItemsSkippingInvalid,
@@ -20,9 +23,11 @@ type JsonCaller = (
   method: HttpMethod,
   path: string,
   body?: unknown,
-  headers?: Record<string, string>,
+  options?: Pick<RequestInit, 'credentials'> & { headers?: Record<string, string> },
 ) => Promise<unknown>;
 
+const integrationPath = (integrationId: string) =>
+  `/integrations/${encodeURIComponent(integrationId)}`;
 const chatPath = (chatId: string) => `/chats/${encodeURIComponent(chatId)}`;
 const requestPath = (chatId: string, requestId: string) =>
   `${chatPath(chatId)}/requests/${encodeURIComponent(requestId)}`;
@@ -42,6 +47,18 @@ export function createHttpClient(baseUrl: string): ApiClient {
       ),
     cancelRequest: async (chatId, requestId) =>
       parseMessage(await call('POST', `${requestPath(chatId, requestId)}/cancel`)),
+    listIntegrations: async () => parseIntegrations(await call('GET', '/integrations')),
+    listIntegrationTools: async (integrationId) =>
+      parseIntegrationTools(await call('GET', `${integrationPath(integrationId)}/tools`)),
+    connectIntegration: async (integrationId) =>
+      parseAuthorizationUrl(
+        await call('POST', `${integrationPath(integrationId)}/connect`, undefined, {
+          credentials: 'include',
+        }),
+      ),
+    disconnectIntegration: async (integrationId) => {
+      await call('DELETE', integrationPath(integrationId));
+    },
     getMemory: async () => parseMemory(await call('GET', '/me')),
     getArtifactContent: async (chatId, artifactId) => {
       const path = `${chatPath(chatId)}/artifacts/${encodeURIComponent(artifactId)}/content`;
@@ -80,7 +97,7 @@ export function createHttpClient(baseUrl: string): ApiClient {
           { content },
           {
             // One key per submit attempt, as section 11.4 specifies.
-            'Idempotency-Key': crypto.randomUUID(),
+            headers: { 'Idempotency-Key': crypto.randomUUID() },
           },
         ),
       ),
@@ -89,9 +106,10 @@ export function createHttpClient(baseUrl: string): ApiClient {
 
 function createJsonCaller(baseUrl: string): JsonCaller {
   const root = baseUrl.replace(/\/+$/, '');
-  return async (method, path, body, headers = {}) => {
+  return async (method, path, body, { headers = {}, credentials } = {}) => {
     const response = await fetchWithTimeout(`${root}${path}`, {
       method,
+      credentials,
       headers: body === undefined ? headers : { 'Content-Type': 'application/json', ...headers },
       body: body === undefined ? undefined : JSON.stringify(body),
     });

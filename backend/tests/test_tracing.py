@@ -249,3 +249,39 @@ def test_a_fallback_call_is_traced_with_the_stage_model_and_the_model_that_answe
         worker_dependencies.model_for("r1").invoke(request)
     runs = [r["extra"]["metadata"] for r in client.created if r["name"] == "model:plan"]
     assert [(r["model"], r["requestedModel"]) for r in runs] == [("p", "p"), ("f", "p")]
+
+
+def test_a_structured_call_shows_its_output_schema_in_the_trace() -> None:
+    from contextforge.core.llm.base import ModelRequest
+    from contextforge.infra.tracing import _model_inputs
+    from contextforge.worker.planner import PlannerOutput
+
+    request = ModelRequest(
+        stage="plan", model="m", system=["s"], messages=[], output_schema=PlannerOutput
+    )
+    schema = _model_inputs(request)["outputSchema"]
+    assert {"kind", "researchBrief", "tasks", "nextAction"} <= set(schema["properties"])
+
+
+def test_traced_content_withholds_results_from_the_users_own_data() -> None:
+    from langchain_core.messages import ToolMessage
+
+    from contextforge.infra.tracing import _model_inputs
+
+    def result(tool: str, text: str) -> ToolMessage:
+        return ToolMessage(content=text, tool_call_id=tool, additional_kwargs={"tool_name": tool})
+
+    request = ModelRequest(
+        stage="execute",
+        model="m",
+        system=["s"],
+        messages=[
+            result("fetch_url", "public page text"),
+            result("gdrive_read_file", "Alice's private resume"),
+            result("sql_query", "account 1234 spent 90"),
+        ],
+    )
+    contents = [m["content"] for m in _model_inputs(request)["messages"]]
+    assert contents[0] == "public page text"
+    assert "Alice" not in contents[1] and "gdrive_read_file result" in contents[1]
+    assert "spent" not in contents[2] and "21 chars" in contents[2]

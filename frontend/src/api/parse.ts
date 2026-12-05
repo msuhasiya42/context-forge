@@ -6,6 +6,8 @@ import {
   REQUEST_STATUSES,
   SENDERS,
   type Chat,
+  type Integration,
+  type IntegrationTool,
   type Message,
   type MessageKind,
   type MessageStatus,
@@ -60,6 +62,57 @@ function readDeliverables(record: JsonRecord): string[] | undefined {
   return ids.length > 0 ? ids : undefined;
 }
 
+export function parseIntegrations(value: unknown): Integration[] {
+  if (!Array.isArray(value)) throw invalidResponse();
+  return value.map((entry: unknown) => {
+    const record = asRecord(entry);
+    const { configured, status } = record;
+    if (
+      typeof configured !== 'boolean' ||
+      (status !== null && status !== 'ACTIVE' && status !== 'NEEDS_REAUTH')
+    ) {
+      throw invalidResponse();
+    }
+    return {
+      integrationId: readString(record, 'integrationId'),
+      name: readString(record, 'name'),
+      status,
+      accountLabel: readOptionalString(record, 'accountLabel') ?? null,
+      configured,
+    };
+  });
+}
+
+export function parseIntegrationTools(value: unknown): IntegrationTool[] {
+  if (!Array.isArray(value)) throw invalidResponse();
+  return value.map((entry: unknown) => {
+    const record = asRecord(entry);
+    const { permission, offered } = record;
+    if ((permission !== 'READ' && permission !== 'WRITE') || typeof offered !== 'boolean') {
+      throw invalidResponse();
+    }
+    return {
+      name: readString(record, 'name'),
+      modelName: readString(record, 'modelName'),
+      description: readString(record, 'description'),
+      permission,
+      offered,
+    };
+  });
+}
+
+export function parseAuthorizationUrl(value: unknown): string {
+  const raw = readString(asRecord(value), 'authorizationUrl');
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw invalidResponse();
+  }
+  if (url.protocol !== 'https:' || url.username || url.password) throw invalidResponse();
+  return url.href;
+}
+
 export function parseChat(value: unknown): Chat {
   const record = asRecord(value);
   return {
@@ -88,7 +141,7 @@ export function parseMessage(value: unknown): Message {
     status: readStatus(record, kind),
     failureReason: readOptionalString(record, 'failureReason'),
     deliverableArtifactIds: kind === 'report' ? readDeliverables(record) : undefined,
-    brief: kind === 'request' ? readOptionalString(record, 'brief') : undefined,
+    researchBrief: kind === 'request' ? readOptionalString(record, 'researchBrief') : undefined,
   };
 }
 

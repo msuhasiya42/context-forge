@@ -19,6 +19,8 @@ export function createMockClient(options: MockClientOptions = {}): ApiClient {
   const store = createMockStore(options.seed ?? createSampleSeed());
   const replyDelayMs = options.replyDelayMs ?? DEFAULT_REPLY_DELAY_MS;
   return {
+    listIntegrations: async () => [],
+    listIntegrationTools: async () => [],
     listChats: async () => sortChatsByRecent(store.chats()),
     createChat: async () =>
       store.saveChat({ chatId: store.nextId('chat'), title: '', updatedAt: now() }),

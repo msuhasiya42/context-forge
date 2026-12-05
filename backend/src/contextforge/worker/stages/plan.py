@@ -9,7 +9,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import date, datetime
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 from zoneinfo import ZoneInfo
 
 from langchain_core.messages import HumanMessage
@@ -19,6 +19,7 @@ from contextforge.core.context.builder import ContextInputs, build_context
 from contextforge.core.context.prompts import load_prompt, prompt_version
 from contextforge.core.context.resolver import ResolvedContext, resolve_context
 from contextforge.core.entities.artifact import Artifact, ArtifactKind, ArtifactStatus
+from contextforge.core.entities.integration import ConnectionStatus
 from contextforge.core.entities.message import (
     ClarificationMessage,
     Message,
@@ -98,8 +99,8 @@ class PlanResult(TypedDict):
 
     kind: str
     goal: str
-    # The lead's research plan, also saved on the request record; empty for a clarification.
-    brief: str
+    # The research brief, also saved on the request record; empty for a clarification.
+    research_brief: str
     constraints: list[str]
     open_questions: list[str]
     next_action: str
@@ -108,6 +109,10 @@ class PlanResult(TypedDict):
     period: dict[str, str] | None
     # Set when the planner wanted a question it may not ask; the report lists it.
     assumption: str | None
+    # What the user's message is (research, question, statement) and, for kind "reply", what
+    # the reply must say and read. Plans checkpointed before 5 Dec 2026 have neither.
+    intent: NotRequired[str]
+    reply_brief: NotRequired[str]
 
 
 def clarification_id(request_message_id: str, attempt: int) -> str:
@@ -149,7 +154,7 @@ def create_research_plan(
             request_state, may_ask, worker_dependencies, request, artifacts, resolved
         )
         output = _plan_or_fail(request_state, inputs, worker_dependencies)
-        logger.info("planner returned a %s", output.kind)
+        logger.info("planner returned a %s (intent: %s)", output.kind, output.intent)
         assumption = None
         if output.kind == "clarification" and not may_ask:
             logger.warning("planner asked a question it may not ask; planning instead")
@@ -162,10 +167,15 @@ def create_research_plan(
             )
             if output.kind == "clarification":
                 raise PlanFailed("planner asked a question after being told to plan")
-        if output.kind == "plan":
+        if output.kind == "reply":
             pending = None
-            if output.brief:  # kept on the request record, where the UI reads it
-                save_brief(request_state, output.brief, worker_dependencies)
+            worker_dependencies.activity.emit(
+                request_state["request_message_id"], "", "No research needed; replying"
+            )
+        elif output.kind == "plan":
+            pending = None
+            if output.research_brief:  # kept on the request record, where the UI reads it
+                save_research_brief(request_state, output.research_brief, worker_dependencies)
                 worker_dependencies.activity.emit(
                     request_state["request_message_id"], "", "Brief written"
                 )
@@ -174,7 +184,7 @@ def create_research_plan(
         return PlanResult(
             kind=output.kind,
             goal=output.goal,
-            brief=output.brief if output.kind == "plan" else "",
+            research_brief=output.research_brief if output.kind == "plan" else "",
             constraints=output.constraints,
             open_questions=output.open_questions,
             next_action=output.next_action,
@@ -184,17 +194,20 @@ def create_research_plan(
             if resolved.period_start and resolved.period_end
             else None,
             assumption=assumption,
+            intent=output.intent,
+            reply_brief=output.reply_brief if output.kind == "reply" else "",
         )
 
 
-def save_brief(
-    request_state: RequestState, brief: str, worker_dependencies: WorkerDependencies
+def save_research_brief(
+    request_state: RequestState, research_brief: str, worker_dependencies: WorkerDependencies
 ) -> None:
-    """Write ``brief`` onto the request record (the lead's revisions as well as the first)."""
-    worker_dependencies.repositories.messages.set_request_brief(
-        request_state["chat_id"], request_state["request_message_id"], brief
+    """Write the research brief onto the request record (the lead's revisions as well as the
+    first)."""
+    worker_dependencies.repositories.messages.set_request_research_brief(
+        request_state["chat_id"], request_state["request_message_id"], research_brief
     )
-    logger.info("brief saved (%d chars)", len(brief))
+    logger.info("research brief saved (%d chars)", len(research_brief))
 
 
 def _may_ask(attempt: int, artifacts: list[Artifact]) -> bool:
@@ -297,9 +310,11 @@ def _planner_inputs(
         evidence_slices=[],
         tools=[],
         sources=[source_line(artifact, worker_dependencies.blobs) for artifact in artifacts],
-        prior_messages=_prior_messages(worker_dependencies, request),
+        prior_messages=prior_messages(worker_dependencies, request),
         loop_messages=[],
-        context_block=_context_block(resolved),
+        context_block=_context_block(
+            resolved, connected_apps(worker_dependencies, request_state["user_id"])
+        ),
     )
 
 
@@ -314,18 +329,33 @@ def _planner_constraints(
     return constraints
 
 
-def _context_block(resolved: ResolvedContext) -> str:
-    """Today, the period and each source's index status; dates live here, never in system."""
+def _context_block(resolved: ResolvedContext, apps: list[str]) -> str:
+    """Today, the period, each source's index status and the user's connected apps; dates live
+    here, never in system."""
     return "\n".join(
         [
             f"today: {resolved.today} ({resolved.timezone})",
             f"period: {resolved.period or NO_PERIOD}",
             *(f"{s.artifact_id} index={s.index_status}" for s in resolved.sources),
+            *(f"connected app: {app}" for app in apps),
         ]
     )
 
 
-def _prior_messages(
+def connected_apps(worker_dependencies: WorkerDependencies, user_id: str) -> list[str]:
+    """``"<id> (<name>)"`` for each app this user has switched on with a working connection:
+    the apps whose read tools a web_search task is given (``execute._allowed_tools``)."""
+    service = worker_dependencies.integrations
+    if service is None:
+        return []
+    return [
+        f"{view.integration_id} ({view.name})"
+        for view in service.list_for(user_id)
+        if view.status == ConnectionStatus.ACTIVE
+    ]
+
+
+def prior_messages(
     worker_dependencies: WorkerDependencies, request: RequestMessage
 ) -> list[Message]:
     """The chat's two newest reports from before ``request``, oldest first, each after the

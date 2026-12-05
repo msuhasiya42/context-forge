@@ -110,8 +110,9 @@ def _written_summary(
     not_answered: list[str],
     worker_dependencies: WorkerDependencies,
 ) -> str | None:
-    """The summary model's text on one line; None when the call fails or returns no text. The
-    call is recorded as a ``summary`` ModelCall of the request and counts against its budget."""
+    """The summary model's text, each line's spacing tidied and its lines (an answer, then
+    bullets) kept; None when the call fails or returns no text. The call is recorded as a
+    ``summary`` ModelCall of the request and counts against its budget."""
     model = worker_dependencies.model_for(
         request_state["request_message_id"], memory_version=request_state["memory"]["version"]
     )
@@ -127,7 +128,8 @@ def _written_summary(
     except ModelError as exc:
         logger.warning("summary call failed: %s", exc)
         return None
-    return " ".join((response.text or "").split()) or None
+    lines = (" ".join(line.split()) for line in (response.text or "").splitlines())
+    return "\n".join(line for line in lines if line) or None
 
 
 def _summary_input(goal: str, body: ReportBody, not_answered: list[str]) -> str:

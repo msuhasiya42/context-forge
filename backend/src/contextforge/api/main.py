@@ -1,22 +1,20 @@
 """Builds the FastAPI app: wiring, middleware, and routers. Routes live in ``api.routes``."""
 
 import logging
-import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from langgraph.checkpoint.sqlite import SqliteSaver
 
 from contextforge.api.errors import InternalErrorEnvelope, install_error_handlers
-from contextforge.api.routes import artifacts, chats, health, me, requests
+from contextforge.api.routes import artifacts, chats, health, integrations, me, requests
 from contextforge.core.logging import configure as configure_logging
 from contextforge.core.services.application import Application
 from contextforge.core.settings import Settings
-from contextforge.infra.runtime import build_worker, research_providers
+from contextforge.infra.runtime import build_checkpointer, build_worker
 from contextforge.worker.consumer import QueueConsumer
-from contextforge.worker.dependencies import WorkerDependencies
+from contextforge.worker.dependencies import WorkerDependencies, secret_values
 from contextforge.worker.runner import RequestRunner
 
 BUILD = "web-research-v3"
@@ -28,10 +26,9 @@ def create_app(
     config = settings or Settings()
     if worker_dependencies is None:
         worker_dependencies = build_worker(config)
-    config.checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(config.checkpoint_path, check_same_thread=False)
-    runner = RequestRunner(worker_dependencies, SqliteSaver(connection))
-    service = Application(worker_dependencies, config.dev_user_id)
+    checkpointer, close_checkpointer = build_checkpointer(config)
+    runner = RequestRunner(worker_dependencies, checkpointer)
+    service = Application(worker_dependencies, config.dev_user_id, worker_dependencies.integrations)
     consumer = QueueConsumer(worker_dependencies, runner)
 
     @asynccontextmanager
@@ -42,7 +39,7 @@ def create_app(
         yield
         consumer.stop()
         if not consumer.running:
-            connection.close()
+            close_checkpointer()
 
     app = FastAPI(title="ContextForge", lifespan=lifespan)
     app.state.service, app.state.consumer, app.state.settings = service, consumer, config
@@ -52,24 +49,23 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=config.cors_origins,
+        allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
         allow_headers=["Content-Type", "Idempotency-Key", "Authorization"],
     )
     install_error_handlers(app)
-    for module in (health, me, chats, requests, artifacts):
+    access_log = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, integrations.OAuthAccessLogFilter) for f in access_log.filters):
+        access_log.addFilter(integrations.OAuthAccessLogFilter())
+    for module in (health, me, chats, requests, artifacts, integrations):
         app.include_router(module.router)
     return app
 
 
 def _build_info(config: Settings, worker_dependencies: WorkerDependencies) -> dict[str, str]:
     """What ``/health`` reports about this process besides its pid."""
-    # The provider the research stages call ("gemini", "bedrock", or both joined by "+"), or
-    # "scripted" when no real model is used.
-    model_label = (
-        "+".join(sorted(research_providers(worker_dependencies.routes)))
-        if config.model_backend != "scripted"
-        else "scripted"
-    )
+    # "gemini" when real models are called, "scripted" when none is.
+    model_label = config.model_backend
     return {
         "build": BUILD,
         "webToolCallLimit": str(worker_dependencies.budgets.web_tool_call_budget),
@@ -85,16 +81,6 @@ def main() -> None:
     # The worker runs in this process; without this its INFO records (plan, task, report
     # progress, each with its request and task id) were dropped.
     settings = Settings()
-    secrets = tuple(
-        value.get_secret_value()
-        for value in (
-            settings.dev_token,
-            settings.serper_api_key,
-            settings.tavily_api_key,
-            settings.langsmith_api_key,
-        )
-        if value is not None
-    )
-    configure_logging(settings.backend_log_path, secrets=secrets)
+    configure_logging(settings.backend_log_path, secrets=tuple(secret_values(settings)))
     logging.getLogger(__name__).info("starting API; build=%s", BUILD)
     uvicorn.run(create_app(settings), host="127.0.0.1", port=8000, log_config=None)

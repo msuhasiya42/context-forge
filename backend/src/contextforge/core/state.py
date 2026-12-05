@@ -68,8 +68,9 @@ class RequestState(TypedDict):
     chat_id: str
     user_id: str
     goal: str
-    # The lead researcher's brief (F16), revised by its reviews; absent before planning.
-    brief: NotRequired[str]
+    # The research brief (F16): the plan's acceptance criteria, revised by the lead's reviews;
+    # absent before planning. Checkpoints from before 5 Dec 2026 hold it as ``brief``.
+    research_brief: NotRequired[str]
     constraints: list[str]
     plan: list[PlanEntry]
     facts: list[Fact]

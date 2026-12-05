@@ -40,7 +40,7 @@ from contextforge.evals.suite import (
     select_cases,
 )
 from contextforge.evals.web_research import auth_headers
-from contextforge.infra.runtime import judge_model_client, model_provider, stage_routes
+from contextforge.infra.runtime import judge_model_client, stage_routes
 from contextforge.infra.tracing import langsmith_client
 from contextforge.worker.dependencies import secret_values
 
@@ -182,7 +182,7 @@ def live_judge(
     route: ModelRoute | None = None,
     max_usd: float = math.inf,
 ) -> JudgeSession:
-    """The judge on Gemini and Bedrock, with a warning when one of its models serves a research
+    """The judge on Gemini, with a warning when one of its models serves a research
     stage. Transcripts are stored beside the run with every configured secret redacted."""
     models = load_models_config()
     try:
@@ -212,18 +212,13 @@ def live_judge(
         retries=settings.model_retries,
         reserve_usd=settings.call_reserve_usd,
         transcripts=transcripts,
-        provider=model_provider,
+        provider="gemini",
     )
 
 
 def configured_judge_route(settings: Settings, models: ModelsConfig) -> ModelRoute:
-    """The judge stage's route as it will run, for the cost estimate: without its Gemini models
-    when no key is set (``live_judge`` refuses a route left with none)."""
-    route = judge_route(models)
-    try:
-        return usable_route(route, gemini_key_set=settings.gemini_api_key is not None)
-    except ValueError:
-        return route
+    """The judge stage's route, for the cost estimate (``live_judge`` refuses it without a key)."""
+    return judge_route(models)
 
 
 def _log_langsmith(settings: Settings, card: dict[str, object], out_dir: Path) -> None:

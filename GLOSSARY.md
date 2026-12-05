@@ -1,7 +1,7 @@
 # ContextForge research terminology
 
 Shared terms for understanding a research request. Entity definitions also appear in
-[the system design](docs/system-design.md#3-glossary).
+[the system design](docs/design/system-design.md#3-glossary).
 
 ## Language
 

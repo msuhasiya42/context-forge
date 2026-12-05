@@ -23,8 +23,10 @@ innermost span open in its context, which LangGraph copies into its task threads
 
 Metadata only by default: the client hides inputs and outputs, and no prompt, page, result or
 error text is put on a run unless ``include_content`` is on (CONTEXTFORGE_TRACE_CONTENT, for a
-developer's own machine). Every tracing failure is logged and skipped, so telemetry never
-blocks or repeats a provider or tool call.
+developer's own machine). Even then only public web results are traced as text: a result from
+the user's own data (an uploaded dataset, a connected app such as Google Drive) is replaced by
+its tool name and size, so a customer's files never reach the tracing vendor. Every tracing
+failure is logged and skipped, so telemetry never blocks or repeats a provider or tool call.
 """
 
 import logging
@@ -33,7 +35,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Literal
 
-from langchain_core.messages import convert_to_openai_messages
+from langchain_core.messages import AnyMessage, ToolMessage, convert_to_openai_messages
 from langgraph.errors import GraphBubbleUp
 from langsmith import Client
 from langsmith.run_trees import RunTree
@@ -45,10 +47,14 @@ from contextforge.core.llm.recording import PriceTable, cost_usd, price_row
 from contextforge.core.state import RequestState
 from contextforge.core.tools.base import Tool, ToolContext, ToolPermission, ToolResult
 from contextforge.core.values import Usage
+from contextforge.infra.web import FetchURLTool, WebSearchTool
 
 logger = logging.getLogger(__name__)
 
 RunType = Literal["chain", "llm", "tool"]
+
+# Tools whose results are public pages, the only results traced as text.
+PUBLIC_TOOLS = frozenset({WebSearchTool.spec.name, FetchURLTool.spec.name})
 
 # The innermost span (request, stage or task) open in the current context.
 _innermost: ContextVar[RunTree | None] = ContextVar("contextforge_innermost_run", default=None)
@@ -360,17 +366,39 @@ class _TracedTool:
             if result.status != "ok"
             else None,
             metadata=metadata,
-            outputs=result.model_dump(mode="json", by_alias=True),
+            outputs=result.model_dump(mode="json", by_alias=True)
+            if self.spec.name in PUBLIC_TOOLS
+            else {"withheld": f"{self.spec.name} result from the user's own data"},
         )
         return result
 
 
 def _model_inputs(request: ModelRequest) -> dict[str, Any]:
-    return {
+    inputs: dict[str, Any] = {
         "system": request.system,
-        "messages": convert_to_openai_messages(request.messages),
+        "messages": convert_to_openai_messages(
+            [_withhold_private(message) for message in request.messages]
+        ),
         "tools": [tool.name for tool in request.tools],
     }
+    # The client sends the output schema as the parameters of one more tool, return_result;
+    # without this the trace shows a structured call with no tools and no schema.
+    if request.output_schema is not None:
+        inputs["outputSchema"] = request.output_schema.model_json_schema(by_alias=True)
+    return inputs
+
+
+def _withhold_private(message: AnyMessage) -> AnyMessage:
+    """``message``, or for a tool result from the user's own data a copy naming only the tool
+    and the result's size."""
+    if not isinstance(message, ToolMessage):
+        return message
+    tool = message.additional_kwargs.get("tool_name")
+    if tool in PUBLIC_TOOLS:
+        return message
+    size = len(message.content) if isinstance(message.content, str) else None
+    note = f"[withheld from traces: {tool} result from the user's own data, {size} chars]"
+    return message.model_copy(update={"content": note})
 
 
 def _model_outputs(response: ModelResponse) -> dict[str, Any]:

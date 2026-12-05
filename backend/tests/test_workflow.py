@@ -12,7 +12,7 @@ from contextforge.core.llm.errors import ModelError
 from contextforge.core.llm.scripted import ScriptedModel
 from contextforge.core.settings import Settings
 from contextforge.core.tools.base import ToolContext
-from contextforge.infra.bedrock import converse_payload
+from contextforge.infra.gemini import chat_payload
 from contextforge.worker.dependencies import WorkerDependencies
 from contextforge.worker.stages.execute import NO_CALLS_REMAIN
 from contextforge.worker.stages.summary import unsupported_terms
@@ -289,8 +289,9 @@ def test_a_task_out_of_tool_calls_returns_the_facts_it_has() -> None:
     last_calls = [r for r in requests if r.stage == "execute" and not r.tools]
     assert len(last_calls) == len(sql_tasks)  # one per task, after its sixth query
     assert last_calls[0].messages[-1].content == NO_CALLS_REMAIN
-    forced = converse_payload(last_calls[0])["toolConfig"]
-    assert forced["toolChoice"] == {"tool": {"name": "return_result"}}
+    forced = chat_payload(last_calls[0])
+    assert forced["tool_choice"] == "required"
+    assert [t["function"]["name"] for t in forced["tools"]] == ["return_result"]
     report = next(
         m
         for m in worker_dependencies.repositories.messages.list_by_chat("c1")
@@ -731,7 +732,7 @@ def test_the_summary_covers_every_subject_and_the_assessment_from_one_cheap_call
         report.request_message_id
     )
     assert [(c.stage, c.outcome) for c in recorded][-1] == ("summary", "COMPLETED")
-    assert recorded[-1].context_version.endswith("|prompt:summary.1")
+    assert recorded[-1].context_version.endswith("|prompt:summary.2")
 
 
 def test_a_summary_naming_what_the_report_does_not_is_replaced_by_its_claims() -> None:
@@ -808,11 +809,11 @@ def test_report_constraints_keep_the_users_facts_with_provenance_and_drop_plan_r
 
 
 def _briefed_plan() -> dict:
-    """A one-researcher plan with a brief and a full researcher spec (F16)."""
+    """A one-researcher plan with a research brief and a full researcher spec (F16)."""
     return {
         "kind": "plan",
         "goal": "Find the own-account transfers.",
-        "brief": "One part: the transfers between the user's accounts. Simple fact: 1.",
+        "researchBrief": "One part: the transfers between the user's accounts. Simple fact: 1.",
         "tasks": [
             {
                 "ref": "t1",
@@ -830,7 +831,7 @@ def _briefed_plan() -> dict:
 
 
 def test_the_lead_brief_is_kept_and_each_researcher_gets_its_full_spec() -> None:
-    # F16 commit 1: effort scaling allows one researcher; the brief is saved on the request
+    # F16 commit 1: effort scaling allows one researcher; the research brief is saved on the request
     # record; the researcher's call carries objective, output format, sources and boundaries.
     worker_dependencies = make_deps(
         ScriptedModel(
@@ -849,7 +850,7 @@ def test_the_lead_brief_is_kept_and_each_researcher_gets_its_full_spec() -> None
     )
     assert out["status"] == "COMPLETED"
     stored = worker_dependencies.repositories.messages.get("c1", req.message_id)
-    assert stored.brief == _briefed_plan()["brief"]
+    assert stored.research_brief == _briefed_plan()["researchBrief"]
     (task,) = worker_dependencies.repositories.tasks.list_by_request(req.message_id)
     assert task.boundaries == "Transfers only; card bills are out of scope."
     plan_call = next(r for r in requests if r.stage == "plan")
@@ -896,7 +897,7 @@ def _follow_up(ref: str, objective: str) -> dict:
 
 def _lead(action: str, reason: str, tasks: list | None = None) -> ModelResponse:
     return ModelResponse(
-        structured={"action": action, "reason": reason, "brief": None, "tasks": tasks or []}
+        structured={"action": action, "reason": reason, "researchBrief": None, "tasks": tasks or []}
     )
 
 
@@ -1030,11 +1031,13 @@ def _cheap_settings(**overrides) -> Settings:
     return Settings(_env_file=None, **values)
 
 
-def test_a_round_that_would_starve_cite_and_report_is_skipped() -> None:
-    # Review C1, the reviewer's shape: plan, a web researcher and three sql researchers use
-    # 19 of the 50 calls. Another web researcher may cost (12 tool calls + 1) x 2 attempts =
-    # 26 calls; with the lead call and cite and report (8) that is 34 > 31 left: no round 2,
-    # and round 1's claims are cited and reported.
+def test_another_round_is_estimated_from_what_researchers_used_not_their_worst_case() -> None:
+    # Review C1's shape: plan, a web researcher and three sql researchers use 19 of the 50
+    # calls. At its worst case a web researcher may cost (12 tool calls + 1) x 2 attempts = 26
+    # calls, which with the lead call and cite and report (8) would not fit in the 31 left, so
+    # the lead used to be skipped after every typical first round (live, 5 Dec 2026). Round 2
+    # is now estimated at the most any researcher used (6): the lead is asked. Cite and report
+    # stay covered at run time, where researchers may not use their reserve (BudgetedModel).
     web = {**_briefed_plan()["tasks"][0], "ref": "w1", "kind": "web_search", "inputArtifactIds": []}
     plan = {
         **_briefed_plan(),
@@ -1050,7 +1053,7 @@ def test_a_round_that_would_starve_cite_and_report_is_skipped() -> None:
                     *_sql_researcher(5),
                     *_sql_researcher(4),
                 ],
-                "lead": [_lead("run_subagents", "x", [_follow_up("f1", "Settlements.")])],
+                "lead": [_lead("complete_task", "enough evidence", [])],
             }
         ),
         tasks_in_flight=1,
@@ -1063,17 +1066,15 @@ def test_a_round_that_would_starve_cite_and_report_is_skipped() -> None:
         c.stage
         for c in worker_dependencies.repositories.model_calls.list_by_request(req.message_id)
     ]
-    assert stages[:19].count("execute") == 18 and "lead" not in stages
+    assert stages[:19].count("execute") == 18 and stages[19] == "lead"
+    activity = " ".join(a["text"] for _, a in worker_dependencies.activity.since(req.message_id, 0))
+    assert "budget" not in activity
     report = next(
         m
         for m in worker_dependencies.repositories.messages.list_by_chat("c1")
         if isinstance(m, ReportMessage)
     )
     assert report.report.claims
-    activity = [a["text"] for _, a in worker_dependencies.activity.since(req.message_id, 0)]
-    assert "Research stopped: budget: the model-call budget would not cover another round " in (
-        " ".join(activity) + " "
-    )
 
 
 @pytest.mark.parametrize(
@@ -1112,3 +1113,13 @@ def test_spend_cap_and_deadline_skip_a_round_that_would_not_leave_room_to_report
         f"Research stopped: budget: the {limit} would not cover another round and the report"
         in (activity)
     )
+
+
+def test_the_summary_keeps_its_answer_line_and_bullets_for_the_chat() -> None:
+    """The chat showed the summary as one wall of text: its lines were joined into one. The
+    answer line and one bullet per answered part now reach the chat as markdown lines, with
+    each line's stray spacing tidied."""
+    written = f"Both cities suit a visit.\n\n-   {AJMER_FACT}\n- {PALANPUR_FACT}  "
+    report, _ = _visit_report(_VisitAgent(written))
+    summary = report.content.split("\n\n")[0]
+    assert summary == f"Both cities suit a visit.\n- {AJMER_FACT}\n- {PALANPUR_FACT}"

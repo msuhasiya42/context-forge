@@ -1,4 +1,4 @@
-// Wire types for the ContextForge API (backend docs/implementation-plan.md, section 11.4).
+// Wire types for the ContextForge API (docs/design/implementation-plan.md, section 11.4).
 // Only the fields this UI reads are kept; the server sends more.
 
 export const SENDERS = ['user', 'assistant', 'system'] as const;
@@ -62,8 +62,8 @@ export interface Message {
   inReplyToMessageId?: string;
   /** On a report too long for the chat: the deliverable Artifacts holding the full report. */
   deliverableArtifactIds?: string[];
-  /** On a request: the lead researcher's brief (its research plan), once planned. */
-  brief?: string;
+  /** On a request: the research brief (the plan's acceptance criteria), once planned. */
+  researchBrief?: string;
 }
 
 /** One task of a request's plan, as the event stream sends it. */
@@ -85,4 +85,21 @@ export type StreamEvent =
 export interface UserMemory {
   instructions: string | null;
   preferences: Record<string, string> | null;
+}
+
+export interface Integration {
+  integrationId: string;
+  name: string;
+  status: 'ACTIVE' | 'NEEDS_REAUTH' | null;
+  accountLabel: string | null;
+  configured: boolean;
+}
+
+/** One tool an app's MCP server offers; only READ tools are `offered` to research tasks. */
+export interface IntegrationTool {
+  name: string;
+  modelName: string;
+  description: string;
+  permission: 'READ' | 'WRITE';
+  offered: boolean;
 }

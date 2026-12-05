@@ -18,7 +18,7 @@ def _task(ref: str, worker_dependencies: list[str] | None = None) -> PlannedTask
 def test_plan_requires_one_to_six_tasks() -> None:
     # F16 effort scaling: a simple fact is one researcher.
     one = PlannerOutput(kind="plan", goal="g", tasks=[_task("t1")], next_action="n")
-    assert one.brief == "" and one.tasks and one.tasks[0].objective == ""
+    assert one.research_brief == "" and one.tasks and one.tasks[0].objective == ""
     with pytest.raises(ValidationError):
         PlannerOutput(
             kind="plan",

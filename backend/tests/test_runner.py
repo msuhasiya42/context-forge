@@ -382,6 +382,6 @@ def test_a_request_completes_on_the_fallbacks_while_every_stage_model_is_down() 
     calls = worker_dependencies.repositories.model_calls.list_by_request(req.message_id)
     answered = [c for c in calls if c.outcome == "COMPLETED"]
     assert {(c.model, c.metadata["requested_model"]) for c in answered} == {
-        ("bedrock/planner-2", "planner"),
-        ("bedrock/executor-2", "executor"),
+        ("gemini/planner-2", "planner"),
+        ("gemini/executor-2", "executor"),
     }

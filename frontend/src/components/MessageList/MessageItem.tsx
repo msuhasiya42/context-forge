@@ -1,6 +1,7 @@
 import type { Message } from '../../api/types';
 import controls from '../../styles/controls.module.css';
 import { classNames } from '../../utils/classNames';
+import { ReportMarkdown } from '../ReportPanel/ReportMarkdown';
 import {
   formatMessageTime,
   kindLabel,
@@ -36,7 +37,13 @@ export function MessageItem({ message, onOpenReport, onOpenDeepDive }: MessageIt
         {tag && <span className={styles.tag}>{tag}</span>}
         <time dateTime={message.createdAt}>{formatMessageTime(message.createdAt)}</time>
       </p>
-      {content && <p className={styles.content}>{linkedSources(content)}</p>}
+      {content &&
+        (isMarkdown(message) ? (
+          // A report's summary and an assistant reply are markdown (answer, bullets, findings).
+          <ReportMarkdown text={content} />
+        ) : (
+          <p className={styles.content}>{linkedSources(content)}</p>
+        ))}
       {(reportId || deepDiveId) && (
         <div className={styles.actions}>
           {reportId && (
@@ -63,6 +70,12 @@ export function MessageItem({ message, onOpenReport, onOpenDeepDive }: MessageIt
       {message.failureReason && <p className={styles.status}>Reason: {message.failureReason}</p>}
     </li>
   );
+}
+
+/** Whether the message's text is markdown: a report, or the assistant's reply to a message
+ * that needed no research. */
+function isMarkdown(message: Message): boolean {
+  return message.kind === 'report' || (message.kind === 'text' && message.sender === 'assistant');
 }
 
 /** The request a Deep Dive opens from this message: a request itself, or a report's request. */

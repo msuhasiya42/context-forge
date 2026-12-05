@@ -1,5 +1,5 @@
 // Wire types of the Deep Dive: the request trace (E17) and one model call's transcript (E18),
-// backend docs/implementation-plan.md section 11.4. Only the fields this UI reads are kept.
+// docs/design/implementation-plan.md section 11.4. Only the fields this UI reads are kept.
 import type { Message } from './types';
 
 export interface TraceUsage {
@@ -65,6 +65,8 @@ export const TRACE_EVENT_KINDS = [
   'task_completed',
   'task_failed',
   'report',
+  'reply_call',
+  'reply',
 ] as const;
 export type TraceEventKind = (typeof TRACE_EVENT_KINDS)[number];
 
@@ -88,6 +90,12 @@ export interface TraceReport {
   uncertainties: number;
 }
 
+/** The answer to a message that needed no research, and the calls that wrote it. */
+export interface TraceReply {
+  messageId: string | null;
+  calls: TraceModelCall[];
+}
+
 export interface RequestTrace {
   request: {
     messageId: string;
@@ -105,6 +113,7 @@ export interface RequestTrace {
   };
   tasks: TraceTask[];
   report: TraceReport | null;
+  reply: TraceReply | null;
   /** Every step in the order it happened. */
   events: TraceEvent[];
 }

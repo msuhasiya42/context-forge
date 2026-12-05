@@ -4,24 +4,24 @@ import { Disclosure } from '../Disclosure/Disclosure';
 import styles from './PlanTasks.module.css';
 
 interface PlanTasksProps {
-  /** The lead researcher's brief for the request, when it has written one. */
-  brief?: string;
+  /** The request's research brief, when the planner has written one. */
+  researchBrief?: string;
   tasks: readonly RequestTask[];
 }
 
 /**
- * The lead's brief (collapsed) and the tasks the request was broken into, each with its
+ * The research brief (collapsed) and the tasks the request was broken into, each with its
  * status in words. Tasks are grouped by research round once the lead has started a second.
  */
-export function PlanTasks({ brief, tasks }: PlanTasksProps) {
-  if (tasks.length === 0 && !brief) return null;
+export function PlanTasks({ researchBrief, tasks }: PlanTasksProps) {
+  if (tasks.length === 0 && !researchBrief) return null;
   const rounds = groupByRound(tasks);
   return (
     <section aria-label="Plan" className={styles.plan}>
       <h2 className={styles.title}>Plan</h2>
-      {brief && (
+      {researchBrief && (
         <Disclosure summary="Research brief">
-          <p className={styles.brief}>{brief}</p>
+          <p className={styles.researchBrief}>{researchBrief}</p>
         </Disclosure>
       )}
       {rounds.length > 1 ? (

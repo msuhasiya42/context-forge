@@ -1,0 +1,148 @@
+.page {
+  width: min(100%, var(--content-max-width));
+  margin-inline: auto;
+  padding: var(--space-6) var(--space-5);
+}
+
+.page h1 {
+  margin: var(--space-5) 0 var(--space-1);
+  font-size: var(--font-size-xl);
+}
+
+.back {
+  color: var(--color-accent);
+}
+
+.intro {
+  margin: 0 0 var(--space-5);
+  color: var(--color-text-muted);
+}
+
+.list {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  border: var(--border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.details {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.details h2 {
+  margin: 0;
+  font-size: var(--font-size-lg);
+}
+
+.status,
+.account {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.switch {
+  composes: button from '../../styles/controls.module.css';
+  min-width: 4.5rem;
+  border-radius: var(--radius-pill);
+}
+
+.switch[aria-checked='true'] {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.error {
+  composes: errorBanner from '../../styles/controls.module.css';
+  flex-basis: 100%;
+}
+
+.icon {
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  color: var(--color-text-muted);
+}
+
+/* The tool list spans the card's full width below the name, status and switch. */
+.toolsSection {
+  flex-basis: 100%;
+  min-width: 0;
+  border-top: var(--border);
+  padding-top: var(--space-2);
+}
+
+.toolSummary {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.tools {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tool {
+  padding: var(--space-2) var(--space-3);
+  border: var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-muted);
+}
+
+.toolHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.toolName {
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.badge {
+  padding: 0 var(--space-2);
+  border: var(--border);
+  border-radius: var(--radius-pill);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.badgeOffered {
+  composes: badge;
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.toolDescription {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+}

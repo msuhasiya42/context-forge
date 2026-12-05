@@ -51,11 +51,11 @@ it('streams an answer and closes the stream when the view is unmounted', async (
   expect(close).toHaveBeenCalled();
 });
 
-it('shows the lead brief on demand and groups the tasks by research round', async () => {
+it('shows the research brief on demand and groups the tasks by research round', async () => {
   const request = {
     ...userRequest('r1', 'c1', 'Compare gold and silver', '2026-11-07T10:00:00Z'),
     status: 'RUNNING' as const,
-    brief: 'Two metals, one window. Comparison effort: two researchers.',
+    researchBrief: 'Two metals, one window. Comparison effort: two researchers.',
   };
   const client = createMockClient({
     seed: { chats: [chat('c1', 'Metals', '2026-11-07T10:00:00Z')], messages: [request] },
@@ -78,10 +78,10 @@ it('shows the lead brief on demand and groups the tasks by research round', asyn
     });
   });
   const plan = screen.getByRole('region', { name: 'Plan' });
-  // The brief stays collapsed until asked for.
-  expect(within(plan).queryByText(request.brief)).not.toBeInTheDocument();
+  // The research brief stays collapsed until asked for.
+  expect(within(plan).queryByText(request.researchBrief)).not.toBeInTheDocument();
   await user.click(within(plan).getByRole('button', { name: /Research brief/ }));
-  expect(within(plan).getByText(request.brief)).toBeInTheDocument();
+  expect(within(plan).getByText(request.researchBrief)).toBeInTheDocument();
   expect(
     within(plan)
       .getAllByRole('heading', { level: 3 })
@@ -229,7 +229,8 @@ it('shows a report summary as its body and its assessment in the full report', a
   const { user } = renderApp(client);
 
   const body = await screen.findByText(/Both cities suit a visit now, Ajmer being the milder\./);
-  expect(body).toHaveTextContent(`${summary} 2 findings, 1 limitation.`);
+  expect(body).toHaveTextContent(summary);
+  expect(screen.getByText('2 findings, 1 limitation.')).toBeVisible();
   expect(screen.queryByText(/Full report attached/)).not.toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'View full report' }));
   const panel = await screen.findByRole('dialog', { name: 'Full report' });
@@ -237,4 +238,42 @@ it('shows a report summary as its body and its assessment in the full report', a
   const conclusion = within(panel).getByText(/based on findings 1 and 2; medium confidence/);
   expect(conclusion.closest('li')).not.toBeNull();
   expect(within(conclusion.closest('li') as HTMLElement).queryByRole('link')).toBeNull();
+});
+
+it('renders a report summary as an answer line and bullets, not one block of text', async () => {
+  const report = parseMessage({
+    messageId: 'rep2',
+    chatId: 'c1',
+    userId: 'u1',
+    sender: 'assistant',
+    kind: 'report',
+    content:
+      'Both cities suit a visit.\n- Ajmer highs range from 63°F to 90°F.\n' +
+      '- Palanpur highs range from 86°F to 93°F.\n\n2 findings, 0 limitations. Full report attached.',
+    requestMessageId: 'r1',
+    createdAt: '2026-11-07T10:02:00Z',
+    updatedAt: '2026-11-07T10:02:00Z',
+    report: {
+      claims: [],
+      conclusions: [],
+      inputsConsulted: [],
+      deliverables: [{ artifactId: 'art1', role: 'output' }],
+      uncertainties: [],
+      coverage: {},
+    },
+  });
+  const client = createMockClient({
+    seed: {
+      chats: [chat('c1', 'Ajmer trip', '2026-11-07T10:02:00Z')],
+      messages: [userRequest('r1', 'c1', 'Weather', '2026-11-07T10:00:00Z'), report],
+    },
+  });
+  client.getArtifactContent = vi.fn(async () => '# Weather');
+  renderApp(client);
+
+  const ajmer = await screen.findByText('Ajmer highs range from 63°F to 90°F.');
+  const list = ajmer.closest('ul') as HTMLElement;
+  expect(within(list).getAllByRole('listitem')).toHaveLength(2);
+  expect(screen.getByText('Both cities suit a visit.').tagName).toBe('P');
+  expect(screen.queryByText(/Full report attached/)).not.toBeInTheDocument();
 });

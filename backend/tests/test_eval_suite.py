@@ -106,7 +106,7 @@ def test_suite_run_scores_regrades_and_stops_at_its_spend_cap(tmp_path) -> None:
     assert case["meanScore"] == 92.5 and case["stdevScore"] == 0.0 and case["minScore"] == 92.5
     assert case["passAt1"] == 1.0 and case["passAllK"] is True
     assert card["overall"]["passHatK"] == 1.0 and card["stoppedEarly"] is None
-    assert card["judgeRoute"] == ["deepseek.v3.2"]
+    assert card["judgeRoute"] == ["gemini-3.5-flash-lite"]
     assert card["judgeCostUsd"] > 0 and case["research"]["meanCostUsd"] > 0
     assert case["research"]["meanLatencySeconds"] is not None
     assert "| bench | 2 | 92.5 |" in (suite_dir / "scorecard.md").read_text()

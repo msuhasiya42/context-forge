@@ -5,9 +5,12 @@ checkpointer, so its transcript is dropped when the task ends (spec 8.6 level 2)
 it is the Task record and the outcome the workflow folds into the request state.
 """
 
+import contextvars
 import json
 import logging
+import time
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any, NotRequired, TypedDict
@@ -37,7 +40,12 @@ from contextforge.core.context.builder import (
 )
 from contextforge.core.context.compaction import compact
 from contextforge.core.context.prompts import load_prompt, prompt_version
-from contextforge.core.context.tool_results import ProcessedRows, process_rows, raw_result_id
+from contextforge.core.context.tool_results import (
+    ProcessedRows,
+    is_research_locator,
+    process_rows,
+    raw_result_id,
+)
 from contextforge.core.entities.model_call import Stage
 from contextforge.core.entities.task import (
     MAX_CONCLUSIONS_PER_RESULT,
@@ -65,7 +73,6 @@ from contextforge.core.logging import request_context
 from contextforge.core.repositories.base import StaleStatusError
 from contextforge.core.state import Conclusion, Fact, RequestState, TaskState
 from contextforge.core.tools.base import Tool, ToolContext, ToolResult
-from contextforge.core.values import LocatorKind
 from contextforge.worker.calls import calls_used
 from contextforge.worker.dependencies import WorkerDependencies
 from contextforge.worker.request_state import load_request
@@ -74,6 +81,7 @@ from contextforge.worker.stages.guards import check_not_cancelled
 from contextforge.worker.stages.sources import available_artifacts, source_line
 from contextforge.worker.stages.stubs import reconcile_stub, skipped_reason
 from contextforge.worker.tools import TOOL_NAMES_BY_KIND
+from contextforge.worker.tools.mcp_tool import McpTool
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +104,7 @@ NO_FACTS = (
 TOOL_BUDGET_EXHAUSTED = "tool call budget exhausted"
 CALL_RESERVE_REACHED = "request model calls reserved for cite and report"
 NO_PROGRESS = "no progress"
+TASK_DEADLINE_REACHED = "task deadline reached"
 DEPENDENCY_FAILED = "dependency failed"
 ALREADY_DONE = "[already done] "
 
@@ -133,6 +142,8 @@ class TaskContext:
     # Artifacts the facts of the task's dependencies cite: a comparison task may cite the
     # evidence it compares (cite still checks every excerpt against its snapshot).
     dependency_evidence: list[str] = field(default_factory=list)
+    # The task's wall-clock deadline (time.monotonic()), shared by its attempts; None: none.
+    deadline: float | None = None
 
 
 @dataclass
@@ -141,6 +152,8 @@ class _Turn:
 
     made: int
     seen: dict[str, str]
+    # Calls admitted to run this turn: canonical call key -> the id of the call that runs it.
+    admitted: dict[str, str] = field(default_factory=dict)
     messages: list[ToolMessage] = field(default_factory=list)
     artifact_ids: list[str] = field(default_factory=list)
 
@@ -216,6 +229,13 @@ def call_model(
         task_state, worker_dependencies
     ):
         stop = "request web-tool budget exhausted"
+    if _past(task_context.deadline):
+        stop = TASK_DEADLINE_REACHED
+        worker_dependencies.activity.emit(
+            task_state["request_message_id"],
+            task_state["task_id"],
+            "Task deadline reached; returning what it found",
+        )
     keep_calls = task_context.request_state.get("call_reserve", 0)
     if _last_call_before_reserve(task_state["request_message_id"], keep_calls, worker_dependencies):
         stop = CALL_RESERVE_REACHED
@@ -227,7 +247,11 @@ def call_model(
         )
         # F7 ruling 1: the call that ends an attempt offers no tools, so return_result is the
         # only tool left and the adapter forces it; the task returns what it has gathered.
-        tools = {} if stop else _allowed_tools(task_context.task.kind, worker_dependencies)
+        tools = (
+            {}
+            if stop
+            else _allowed_tools(task_context.task.kind, task_state["user_id"], worker_dependencies)
+        )
         tool_definitions = [tool.spec for tool in tools.values()]
         model_context = build_context(
             _execute_inputs(task_state, task_context, tool_definitions, worker_dependencies),
@@ -251,17 +275,25 @@ def run_tools(
 ) -> dict[str, Any]:
     """Answer every tool call of the last turn with a ToolMessage, failures included.
 
-    A repeated call is answered from its earlier result and spends no slot; a call past the cap
-    is not run. A turn that ran nothing new is a no-progress turn. A nudge follows the results
-    as the cap nears, and when ``budgets.no_progress_turns`` of them in a row are reached; the
-    call after the last slot or that limit may only return the result (``_stop_reason``).
+    The calls the turn admits run at the same time, at most ``tool_calls_in_parallel`` at once,
+    and are answered in the order the model made them: one model call can ask for several
+    searches or page reads, and the turn waits for the slowest, not their sum. A repeated call
+    is answered from its earlier result and spends no slot; a call past the cap is not run. A
+    turn that ran nothing new is a no-progress turn. A nudge follows the results as the cap
+    nears, and when ``budgets.no_progress_turns`` of them in a row are reached; the call after
+    the last slot or that limit may only return the result (``_stop_reason``).
     """
     turn = _Turn(made=task_state["tool_calls_made"], seen=dict(task_state["seen_calls"]))
     limits = _task_budgets(runtime.context.task.kind, worker_dependencies)
-    for call in _requested_calls(task_state):
-        turn.messages.append(
-            _execute_tool_call(call, turn, task_state, runtime.context.task, worker_dependencies)
-        )
+    calls = _requested_calls(task_state)
+    results = _run_in_parallel(
+        [c for c in calls if _admit(c, turn, limits)],
+        task_state,
+        runtime.context,
+        worker_dependencies,
+    )
+    for call in calls:
+        turn.messages.append(_answer(call, results, turn, task_state, worker_dependencies))
     progressed = turn.made > task_state["tool_calls_made"]
     no_progress = 0 if progressed else task_state["no_progress_turns"] + 1
     if no_progress == worker_dependencies.budgets.no_progress_turns:
@@ -298,12 +330,12 @@ def _execute_task_by_kind(
         return _run_model_tool_loop(task, request_state, worker_dependencies, results, gaps)
     if task.kind == TaskKind.RECONCILE:
         if any(
-            ref.locator.kind == LocatorKind.URL
+            is_research_locator(ref.locator.kind, ref.locator.value)
             for result in results
             for fact in result.facts
             for ref in fact.evidence_refs
         ):
-            # Public-web comparisons synthesize their dependencies through the same
+            # Research comparisons synthesize their dependencies through the same
             # validated model loop, with no tools granted to the reconcile task.
             return _run_model_tool_loop(task, request_state, worker_dependencies, results, gaps)
         result = reconcile_stub(task, results, gaps)
@@ -326,7 +358,10 @@ def _run_model_tool_loop(
     ``<dependencies>`` block.
     """
     subgraph = build_task_graph(worker_dependencies)
+    settings = worker_dependencies.settings
+    deadline = time.monotonic() + settings.task_deadline_seconds if settings else None
     task_context = TaskContext(
+        deadline=deadline,
         task=task,
         request_state=request_state,
         sources=_task_sources(task, request_state["chat_id"], worker_dependencies),
@@ -359,6 +394,11 @@ def _run_model_tool_loop(
             )
         error = final["error"] or "the task ended without a result"
         logger.warning("attempt %d ended: %s", attempt, error)
+        if _past(deadline):
+            # A retry would be slow again; the round should not wait for it.
+            if not error.startswith(TASK_DEADLINE_REACHED):
+                error = f"{TASK_DEADLINE_REACHED}: {error}"
+            break
     return _finish_task(
         worker_dependencies, task, TaskStatus.FAILED, failure_reason=error, searches=searches
     )
@@ -645,7 +685,7 @@ def _handle_response(
         logger.warning("no result from the call that ends the attempt (%s)", stop)
         return {"error": stop}
     if response.tool_calls and stop is None:
-        return {"messages": [_ai_message(response)]}
+        return {"messages": [ai_message(response)]}
     if response.structured is None:
         # Live runs 1 and 2: Nova answered in prose and the whole attempt was lost. The reply
         # and a reminder go into the transcript; the turn runs no tool call, so repeated prose
@@ -697,6 +737,8 @@ def _stop_note(stop: str, task_state: TaskState, budgets: Budgets) -> str:
         return f"stopped at the tool-call budget; {read}"
     if stop == CALL_RESERVE_REACHED:
         return f"stopped to leave the request's last model calls to cite and report; {read}"
+    if stop == TASK_DEADLINE_REACHED:
+        return f"stopped at the task deadline; findings may be partial; {read}"
     return f"stopped after {budgets.no_progress_turns} turns without progress; {read}"
 
 
@@ -707,7 +749,9 @@ def _reminded(task_state: TaskState) -> bool:
     )
 
 
-def _ai_message(response: ModelResponse) -> AIMessage:
+def ai_message(response: ModelResponse) -> AIMessage:
+    """The model's tool-call turn as an AIMessage, with the provider data (Gemini's thought
+    signatures) the next call must send back."""
     calls = [tool_call(name=c.name, args=c.arguments, id=c.id) for c in response.tool_calls]
     provider_data = {c.id: c.provider_data for c in response.tool_calls if c.provider_data}
     extra = {PROVIDER_DATA_KEY: provider_data} if provider_data else {}
@@ -784,34 +828,84 @@ def _requested_calls(task_state: TaskState) -> list[ToolCall]:
     ]
 
 
-def _execute_tool_call(
+def _admit(call: ToolCall, turn: _Turn, limits: Budgets) -> bool:
+    """Whether ``call`` runs this turn, spending a slot. A call identical to an earlier ok one,
+    or to one already admitted this turn, does not run; nor does one past the cap."""
+    key = _call_key(call.name, call.arguments)
+    if key in turn.seen or key in turn.admitted:
+        return False
+    if turn.made >= limits.tool_calls_per_task:
+        return False
+    turn.made += 1
+    turn.admitted[key] = call.id
+    return True
+
+
+def _run_in_parallel(
+    calls: list[ToolCall],
+    task_state: TaskState,
+    task_context: TaskContext,
+    worker_dependencies: WorkerDependencies,
+) -> dict[str, ToolResult]:
+    """Each call's result by call id. The calls run on a pool of at most
+    ``tool_calls_in_parallel`` threads; each thread gets a copy of the caller's context, so log
+    lines keep the request id and each tool's trace nests under this task."""
+    if not calls:
+        return {}
+    settings = worker_dependencies.settings
+    width = min(len(calls), settings.tool_calls_in_parallel if settings else 1)
+
+    def run(call: ToolCall) -> ToolResult:
+        return _run_one(call, task_state, task_context, worker_dependencies)
+
+    if width == 1:
+        return {call.id: run(call) for call in calls}
+    with ThreadPoolExecutor(max_workers=width, thread_name_prefix="tool") as pool:
+        futures = {
+            call.id: pool.submit(contextvars.copy_context().run, run, call) for call in calls
+        }
+        return {call_id: future.result() for call_id, future in futures.items()}
+
+
+def _run_one(
     call: ToolCall,
+    task_state: TaskState,
+    task_context: TaskContext,
+    worker_dependencies: WorkerDependencies,
+) -> ToolResult:
+    """Run one admitted call, telling the activity feed it started and how it ended."""
+    request_message_id, task_id = task_state["request_message_id"], task_state["task_id"]
+    worker_dependencies.activity.emit(request_message_id, task_id, f"Calling {call.name}")
+    result = _invoke_tool(
+        call, task_state, task_context.task.kind, worker_dependencies, task_context.deadline
+    )
+    worker_dependencies.activity.emit(request_message_id, task_id, f"{call.name}: {result.status}")
+    logger.info("tool %s returned %s", call.name, result.status)
+    return result
+
+
+def _answer(
+    call: ToolCall,
+    results: Mapping[str, ToolResult],
     turn: _Turn,
     task_state: TaskState,
-    task: Task,
     worker_dependencies: WorkerDependencies,
 ) -> ToolMessage:
-    """Answer one call: from an earlier identical ok call, as not run past the cap, or by
-    running it. Only a run spends a slot. A failed run is never replayed, so the model can
-    retry it."""
+    """The ToolMessage for ``call``, answered in the model's order: its own result when it ran;
+    the earlier ok result for a repeat; otherwise not run past the cap. A failed run is never
+    replayed in a later turn, so the model can retry it."""
     key = _call_key(call.name, call.arguments)
-    earlier = turn.seen.get(key)
-    if earlier is not None:
-        logger.info("tool %s repeated; answered from the earlier result", call.name)
-        return _replay(call, key, earlier, [*task_state["messages"], *turn.messages])
-    if turn.made >= _task_budgets(task.kind, worker_dependencies).tool_calls_per_task:
-        return _result_message(call, _NOT_EXECUTED, task_state, worker_dependencies)
-    turn.made += 1
-    worker_dependencies.activity.emit(
-        task_state["request_message_id"], task_state["task_id"], f"Calling {call.name}"
-    )
-    result = _invoke_tool(call, task_state, task.kind, worker_dependencies)
-    worker_dependencies.activity.emit(
-        task_state["request_message_id"], task_state["task_id"], f"{call.name}: {result.status}"
-    )
+    result = results.get(call.id)
+    if result is None:
+        earlier = turn.seen.get(key)
+        if earlier is not None:  # an ok result of an earlier turn, or earlier in this one
+            logger.info("tool %s repeated; answered from the earlier result", call.name)
+            return _replay(call, key, earlier, [*task_state["messages"], *turn.messages])
+        # The same call twice in one turn runs once; its failure answers both.
+        result = results[turn.admitted[key]] if key in turn.admitted else _NOT_EXECUTED
+        return _result_message(call, result, task_state, worker_dependencies)
     if result.status == "ok":
         turn.artifact_ids.extend(result.artifact_ids)
-    logger.info("tool %s returned %s", call.name, result.status)
     message = _result_message(call, result, task_state, worker_dependencies)
     if result.status == "ok":
         turn.seen[key] = str(message.content)
@@ -848,10 +942,14 @@ def _answers(message: BaseMessage, key: str) -> bool:
 
 
 def _invoke_tool(
-    call: ToolCall, task_state: TaskState, kind: TaskKind, worker_dependencies: WorkerDependencies
+    call: ToolCall,
+    task_state: TaskState,
+    kind: TaskKind,
+    worker_dependencies: WorkerDependencies,
+    deadline: float | None = None,
 ) -> ToolResult:
     """The tool's result; an unknown tool and a tool that raises become error results."""
-    tools = _allowed_tools(kind, worker_dependencies)
+    tools = _allowed_tools(kind, task_state["user_id"], worker_dependencies)
     tool = tools.get(call.name)
     if tool is None:
         error = f"unknown tool {call.name}; this task may call: {', '.join(tools) or 'none'}"
@@ -862,9 +960,10 @@ def _invoke_tool(
         request_message_id=task_state["request_message_id"],
         task_id=task_state["task_id"],
         tool_call_id=call.id,
+        deadline=deadline,
     )
     try:
-        if call.name in {"web_search", "fetch_url"}:
+        if call.name in {"web_search", "fetch_url"} or isinstance(tool, McpTool):
             count = worker_dependencies.repositories.messages.reserve_web_tool_call(
                 task_state["chat_id"],
                 task_state["request_message_id"],
@@ -879,6 +978,10 @@ def _invoke_tool(
     except Exception as exc:  # a failing tool is a result the model sees, not a crashed task
         logger.warning("tool %s raised: %s", call.name, exc)
         return ToolResult(status="error", error=str(exc), error_class="system", retryable=True)
+
+
+def _past(deadline: float | None) -> bool:
+    return deadline is not None and time.monotonic() >= deadline
 
 
 def _last_call_before_reserve(
@@ -912,12 +1015,26 @@ def _task_budgets(kind: TaskKind, worker_dependencies: WorkerDependencies) -> Bu
     return worker_dependencies.budgets
 
 
-def _allowed_tools(kind: TaskKind, worker_dependencies: WorkerDependencies) -> dict[str, Tool]:
-    return {
+def _allowed_tools(
+    kind: TaskKind, user_id: str, worker_dependencies: WorkerDependencies
+) -> dict[str, Tool]:
+    tools = {
         name: worker_dependencies.tools[name]
         for name in TOOL_NAMES_BY_KIND.get(kind, ())
         if name in worker_dependencies.tools
     }
+    service = worker_dependencies.integrations
+    settings = worker_dependencies.settings
+    if kind == TaskKind.WEB_SEARCH and service is not None and settings is not None:
+        for definition in service.read_tools(user_id):
+            tools[definition.model_name] = McpTool(
+                definition,
+                service,
+                worker_dependencies.repositories.artifacts,
+                worker_dependencies.blobs,
+                settings.web_max_chars,
+            )
+    return tools
 
 
 def _result_message(

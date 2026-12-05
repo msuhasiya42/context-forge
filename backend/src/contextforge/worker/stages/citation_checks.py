@@ -24,6 +24,10 @@ import unicodedata
 from collections.abc import Iterable
 from typing import Any, NotRequired, TypedDict
 
+from contextforge.core.context.tool_results import (
+    TEXT_SNAPSHOT_MEDIA_TYPE,
+    TEXT_SNAPSHOT_SECTION,
+)
 from contextforge.core.entities.artifact import Artifact, ArtifactKind, ArtifactStatus
 from contextforge.core.state import Conclusion, Fact, RequestState
 from contextforge.core.values import EvidenceRef, Locator, LocatorKind
@@ -181,6 +185,21 @@ def _checked_ref(
     artifact = worker_dependencies.repositories.artifacts.get(
         request_state["chat_id"], ref.artifact_id
     )
+    if (
+        artifact is not None
+        and artifact.kind == ArtifactKind.RAW_RESULT
+        and artifact.media_type == TEXT_SNAPSHOT_MEDIA_TYPE
+    ):
+        text = owned_snapshot_text(artifact, request_state, worker_dependencies)
+        quoted = _quoting(ref, fact_text)
+        if (
+            text is not None
+            and ref.locator.kind == LocatorKind.SECTION
+            and ref.locator.value == TEXT_SNAPSHOT_SECTION
+            and _quotes(quoted.excerpt, text)
+        ):
+            return quoted
+        return f"unsupported excerpt for artifact {ref.artifact_id}{_unquoted(ref)}"
     if ref.locator.kind != LocatorKind.URL:
         # Dataset evidence is verified elsewhere; a web snapshot only through a URL it holds.
         if artifact is None or artifact.kind != ArtifactKind.RAW_RESULT:
@@ -223,19 +242,45 @@ def _unquoted(ref: EvidenceRef) -> str:
     )
 
 
+def _owned_raw_result(
+    artifact: Artifact | None, request_state: RequestState, worker_dependencies: WorkerDependencies
+) -> bytes | None:
+    if (
+        artifact is None
+        or artifact.user_id != request_state["user_id"]
+        or artifact.status != ArtifactStatus.AVAILABLE
+    ):
+        return None
+    try:
+        return worker_dependencies.blobs.get(artifact.storage_ref)
+    except (LookupError, FileNotFoundError, ValueError):
+        return None
+
+
+def owned_snapshot_text(
+    artifact: Artifact | None, request_state: RequestState, worker_dependencies: WorkerDependencies
+) -> str | None:
+    if (
+        artifact is None
+        or artifact.kind != ArtifactKind.RAW_RESULT
+        or artifact.media_type != TEXT_SNAPSHOT_MEDIA_TYPE
+    ):
+        return None
+    data = _owned_raw_result(artifact, request_state, worker_dependencies)
+    try:
+        return data.decode() if data is not None else None
+    except UnicodeDecodeError:
+        return None
+
+
 def _owned_records(
     artifact: Artifact | None, request_state: RequestState, worker_dependencies: WorkerDependencies
 ) -> list[dict[str, Any]]:
     """The records ``artifact`` saved; none unless it is this user's available snapshot."""
-    if (
-        artifact is None
-        or artifact.status != ArtifactStatus.AVAILABLE
-        or artifact.user_id != request_state["user_id"]
-    ):
-        return []
+    data = _owned_raw_result(artifact, request_state, worker_dependencies)
     try:
-        return _records(worker_dependencies.blobs.get(artifact.storage_ref))
-    except (LookupError, ValueError):  # gone (expired) or not a snapshot
+        return _records(data) if data is not None else []
+    except (ValueError, TypeError):
         return []
 
 

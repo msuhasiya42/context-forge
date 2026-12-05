@@ -36,8 +36,11 @@ class RoundBudget:
     """What is left of the request's budgets and what research so far cost.
 
     ``usd_left`` and ``seconds_left`` are None when no spend cap or deadline applies (no
-    settings). Per-researcher costs are the observed maximum over the tasks so far; a web
-    researcher is never estimated below its worst case, every tool call of every attempt.
+    settings). Per-researcher costs are the observed maximum over the tasks so far, and a web
+    researcher at least ``MIN_WEB_CALLS_PER_RESEARCHER`` tool calls and its result call. Not its
+    worst case: ``BudgetedModel`` keeps the cite and report reserve from researchers at run
+    time, so a researcher that runs long is stopped rather than starving cite. Estimating at
+    the worst case (26 calls) skipped every second round after one typical round (5 Dec 2026).
     """
 
     calls_left: int
@@ -46,7 +49,6 @@ class RoundBudget:
     seconds_left: float | None
     facts: int
     calls_per_task: int
-    web_researcher_calls: int
     web_calls_per_web_task: int
     usd_per_task: float
     usd_per_call_outside_tasks: float
@@ -86,7 +88,7 @@ class RoundBudget:
         return research_reserve(self.facts, researchers)
 
     def _researcher_calls(self, kind: TaskKind) -> int:
-        floor = self.web_researcher_calls if kind == TaskKind.WEB_SEARCH else 1
+        floor = MIN_WEB_CALLS_PER_RESEARCHER + 1 if kind == TaskKind.WEB_SEARCH else 1
         return max(self.calls_per_task, floor)
 
 
@@ -117,7 +119,6 @@ def observe_round_budget(
         c.task_id for c in calls if c.task_id is not None and not refused_before_generation(c)
     )
     web_tasks = sum(1 for t in tasks if t.kind == TaskKind.WEB_SEARCH)
-    web_cap = settings.web_tool_calls_per_task if settings else budgets.tool_calls_per_task
     usd_per_task, usd_outside = _observed_costs(calls, reserve_usd)
     elapsed = 0.0
     seconds_left = None
@@ -132,8 +133,6 @@ def observe_round_budget(
         seconds_left=seconds_left,
         facts=sum(len(outcome["facts"]) for outcome in outcomes),
         calls_per_task=max(per_task_calls.values(), default=0),
-        # Every tool call and the result call, on every attempt the task may make.
-        web_researcher_calls=(web_cap + 1) * (budgets.task_retries + 1),
         web_calls_per_web_task=max(
             MIN_WEB_CALLS_PER_RESEARCHER, math.ceil(request.web_tool_calls / max(1, web_tasks))
         ),

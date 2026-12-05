@@ -165,7 +165,55 @@ const TRANSCRIPT = {
   error: null,
 };
 
+/** A message that needed no research: one planner call, then two reply calls and the reply. */
+const REPLY_TRACE = {
+  ...TRACE,
+  plan: { calls: [call('k1', 'plan', `${AT}01.100Z`)], tasksCreated: [], clarifications: [] },
+  tasks: [],
+  report: null,
+  reply: {
+    messageId: 'rp',
+    createdAt: `${AT}05Z`,
+    calls: [
+      call('k8', 'reply', `${AT}02.000Z`, {
+        toolCalls: [
+          {
+            id: 'r1',
+            name: 'read_artifact',
+            arguments: { artifactId: 'resume' },
+            status: 'ok',
+            resultSummary: 'resume text',
+            rowCount: null,
+            artifactId: 'resume',
+            resultInModelCallId: 'k9',
+          },
+        ],
+      }),
+      call('k9', 'reply', `${AT}04.000Z`),
+    ],
+  },
+  events: [
+    ['planner_call', `${AT}01.100Z`, { modelCallId: 'k1' }],
+    ['reply_call', `${AT}02.000Z`, { modelCallId: 'k8' }],
+    ['reply_call', `${AT}04.000Z`, { modelCallId: 'k9' }],
+    ['reply', `${AT}05Z`, { messageId: 'rp' }],
+  ].map(([kind, at, refs]) => ({ kind, at, refs })),
+};
+
 describe('trace builders', () => {
+  it('shows the reply calls after the planner when a message needed no research', () => {
+    const trace = parseRequestTrace(REPLY_TRACE);
+    expect(
+      buildTraceTree(trace).plan.map((step) => step.kind === 'planner_call' && step.label),
+    ).toEqual(['Planner call 1', 'Reply call 1', 'Reply call 2']);
+    expect(buildTraceList(trace).map((row) => row.summary)).toEqual([
+      'Planner call 1 · 1,200 in / 80 out tokens · ~$0.0012 · 1.8 s',
+      'Reply call 1 · 1,200 in / 80 out tokens · ~$0.0012 · 1.8 s · 1 read',
+      'Reply call 2 · 1,200 in / 80 out tokens · ~$0.0012 · 1.8 s',
+      'Replied from the chat’s saved work, without research',
+    ]);
+  });
+
   it('builds the tree: planner calls around the question, numbered tasks with dependencies', () => {
     const tree = buildTraceTree(parseRequestTrace(TRACE));
     expect(

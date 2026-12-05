@@ -1,149 +1,83 @@
-priceVersion: "2026-11-07"
-# USD per million tokens, Bedrock on-demand. A geo or global inference profile (apac.<model>,
-# global.<model>) bills at its model's row. Every model a stage below names needs a row; a call
-# to a model without one is charged CONTEXTFORGE_CALL_RESERVE_USD.
-# Nova Pro and Nova Lite: the AWS Price List for Bedrock in ap-southeast-2 (published 6 Nov
-# 2026), on-demand standard tier, recorded 7 Nov 2026.
-# Claude rows: Anthropic list prices, not verified for Bedrock Sydney; unused until the account
-# has Anthropic model access.
+priceVersion: "2026-12-05"
+# Every stage runs on Google Gemini through its OpenAI-compatible API (infra/gemini.py,
+# CONTEXTFORGE_GEMINI_API_KEY); Amazon Bedrock was removed on 5 Dec 2026. USD per million tokens,
+# paid tier (Tier 1), billed against Google Developer Program credits. Every model a stage names
+# needs a row; a call to a model without one is charged CONTEXTFORGE_CALL_RESERVE_USD.
+# gemini-3.8-flash is at its launch price until 31 Dec 2026; from 1 Jan 2027 it is $1.50 / $7.50 /
+# $0.15. Bump priceVersion with that row before then, or the spend cap under-reserves it.
 prices:
-  "amazon.nova-pro-v1:0":     { inputPerMTok: 0.84,  outputPerMTok: 3.36,  cacheReadPerMTok: 0.0 }
-  "amazon.nova-lite-v1:0":    { inputPerMTok: 0.063, outputPerMTok: 0.252, cacheReadPerMTok: 0.0 }
-  anthropic.claude-opus-5-5:  { inputPerMTok: 4.00,  outputPerMTok: 20.00, cacheReadPerMTok: 0.20 }
-  anthropic.claude-haiku-5-5: { inputPerMTok: 0.10,  outputPerMTok: 0.50,  cacheReadPerMTok: 0.01 }
-  scripted:                   { inputPerMTok: 0.0,   outputPerMTok: 0.0,   cacheReadPerMTok: 0.0 }
-  # Planner bake-off candidates: the same price list, recorded 7 Nov 2026. Nova 2 Lite runs only
-  # through its global profile and these are that profile's prices. cacheReadPerMTok is 0.0
-  # where the list has no cache price; no call sends a cache point.
-  "amazon.nova-2-lite-v1:0":               { inputPerMTok: 0.32,   outputPerMTok: 2.63,   cacheReadPerMTok: 0.08 }
-  "mistral.mistral-large-3-675b-instruct": { inputPerMTok: 0.515,  outputPerMTok: 1.545,  cacheReadPerMTok: 0.0 }
-  "deepseek.v3.2":                         { inputPerMTok: 0.64,   outputPerMTok: 1.91,   cacheReadPerMTok: 0.0 }
-  "qwen.qwen3-235b-a22b-2507-v1:0":        { inputPerMTok: 0.2266, outputPerMTok: 0.9064, cacheReadPerMTok: 0.0 }
-  "openai.gpt-oss-120b-1:0":               { inputPerMTok: 0.1545, outputPerMTok: 0.618,  cacheReadPerMTok: 0.0 }
-  # Not in the price list: the Bedrock pricing page's Global CRIS price for "Kimi K3.1 Pro -
-  # Highspeed", read 7 Nov 2026; that this row is the model id below is unverified.
-  "moonshotai.kimi-k3.1":                  { inputPerMTok: 4.00,   outputPerMTok: 20.00,  cacheReadPerMTok: 0.0 }
-  "minimax.minimax-m2.5":                  { inputPerMTok: 0.31,   outputPerMTok: 1.24,   cacheReadPerMTok: 0.0 }
-  "nvidia.nemotron-super-3-120b":          { inputPerMTok: 0.15,   outputPerMTok: 0.67,   cacheReadPerMTok: 0.0 }
-  # Google Gemini, through its OpenAI-compatible API, not Bedrock: paid tier (Tier 1), billed
-  # against credits from the Google Developer Program.
-  "gemini-3.5-flash":                      { inputPerMTok: 1.50,   outputPerMTok: 9.00,   cacheReadPerMTok: 0.15 }
-  "gemini-3.5-flash-lite":                 { inputPerMTok: 0.30,   outputPerMTok: 2.50,   cacheReadPerMTok: 0.03 }
-# The model per stage, and its fallbacks: any model id with a price row above. An id starting
-# "gemini-" is served by Google Gemini (infra/gemini.py, CONTEXTFORGE_GEMINI_API_KEY), every other
-# id by Bedrock. A call goes to the next fallback while the model before is down (unavailable,
-# unreachable, throttled after the retry, or not available for this account); a model that was
-# down is tried last for 60 s. CONTEXTFORGE_PLANNER_MODEL / _FALLBACKS override plan, lead and cite,
+  "gemini-4-hydrogen":     { inputPerMTok: 1.50, outputPerMTok: 7.50, cacheReadPerMTok: 0.075 }
+  "gemini-3.8-flash":      { inputPerMTok: 0.75, outputPerMTok: 3.75, cacheReadPerMTok: 0.075 }
+  "gemini-3.5-flash":      { inputPerMTok: 1.50, outputPerMTok: 9.00, cacheReadPerMTok: 0.15 }
+  "gemini-3.5-flash-lite": { inputPerMTok: 0.30, outputPerMTok: 2.50, cacheReadPerMTok: 0.03 }
+  scripted:                { inputPerMTok: 0.0,  outputPerMTok: 0.0,  cacheReadPerMTok: 0.0 }
+# The model per stage and its fallbacks: gemini-* ids with a price row above (checked at load). A
+# call goes to the next fallback while the model before is down (unavailable, unreachable,
+# throttled after the retry, or refused for this key); a model that was down is tried last for
+# 60 s. CONTEXTFORGE_PLANNER_MODEL / _FALLBACKS override plan, lead and cite;
 # CONTEXTFORGE_EXECUTOR_MODEL / _FALLBACKS execute; compress keeps its own.
-#
-# Gemini profile (F17, 12 Nov 2026): the AWS account is refused Bedrock models ("Access to Bedrock
-# models is not allowed for this account"), so every stage runs on Gemini's paid tier (Tier 1,
-# credits from the Google Developer Program). The worker refuses to start without
-# CONTEXTFORGE_GEMINI_API_KEY while a stage routes to Gemini.
-# To switch back to Bedrock: delete this `stages:` block and uncomment the Bedrock profile below.
-# The judge then still grades on Gemini, of another model family than the research stages.
-# maxTokens is each call's output cap, thinking included on Gemini, applied by the router to
-# every call of the stage (since 16 Nov 2026; before, research stages ignored it and sent their
-# code's own caps, the values below). Each call reserves its worst case against
-# CONTEXTFORGE_REQUEST_MAX_USD: report at 12,000 on gemini-3.5-flash reserves about $0.11, which
-# with a $0.25 cap refuses the report after a typical round of research. Raise with the cap.
+# maxTokens is each call's output cap, thinking included, applied by the router to every call of
+# the stage. Each call reserves its worst case against CONTEXTFORGE_REQUEST_MAX_USD: report at
+# 12,000 on gemini-3.5-flash reserves about $0.11, which with a $0.25 cap refuses the report
+# after a typical round of research. Raise with the cap.
+# effort is sent as reasoning_effort. Every Gemini 3 model thinks, and its thinking counts against
+# maxTokens and is billed as output, so effort is set by what a stage decides: medium where it
+# plans or judges (plan, lead), low where it executes or writes up checked facts. Measured on
+# 5 Dec 2026: flash-lite at low thinks ~0 tokens on a small task and 646 at medium; it refuses
+# "none" (HTTP 400). gemini-3.5-flash at low still spent 284 of 300 on a one-line answer.
 stages:
   plan:
-    model: "gemini-3.5-flash"
-    fallbacks: ["gemini-3.5-flash-lite"]
+    model: "gemini-4-hydrogen"
+    fallbacks: ["gemini-3.8-flash", "gemini-3.5-flash"]
     effort: medium
-    maxTokens: 4000
+    # 8,000: gemini-4-hydrogen thinks ~460 tokens even at low on a one-line task (5 Dec 2026).
+    maxTokens: 8000
   # The lead researcher's review between rounds (F16): the planner's route.
   lead:
-    model: "gemini-3.5-flash"
-    fallbacks: ["gemini-3.5-flash-lite"]
+    model: "gemini-4-hydrogen"
+    fallbacks: ["gemini-3.8-flash", "gemini-3.5-flash"]
     effort: medium
-    maxTokens: 4000
+    maxTokens: 8000
   execute:
-    model: "gemini-3.5-flash-lite"
-    fallbacks: ["gemini-3.5-flash"]
-    effort: medium
-    maxTokens: 4000
+    model: "gemini-3.8-flash"
+    fallbacks: ["gemini-3.5-flash-lite"]
+    effort: low
+    # 8,000: a researcher's final findings plus its thinking overran 4,000 (stop reason
+    # max_tokens twice in one task on 5 Dec 2026), cutting the answer off.
+    maxTokens: 8000
   cite:
     model: "gemini-3.5-flash-lite"
-    fallbacks: ["gemini-3.5-flash"]
+    fallbacks: ["gemini-3.8-flash"]
     effort: low
     maxTokens: 2000
   compress:
     model: "gemini-3.5-flash-lite"
-    fallbacks: ["gemini-3.5-flash"]
+    fallbacks: ["gemini-3.8-flash"]
     effort: low
     maxTokens: 1000
   summary:
     model: "gemini-3.5-flash-lite"
-    fallbacks: ["gemini-3.5-flash"]
+    fallbacks: ["gemini-3.8-flash"]
     effort: low
     maxTokens: 400
   report:
-    model: "gemini-3.5-flash"
-    fallbacks: ["gemini-3.5-flash-lite"]
-    effort: medium
+    model: "gemini-3.8-flash"
+    fallbacks: ["gemini-3.5-flash"]
+    # low, 8,000: the report writes up facts already gathered and checked. At medium and 4,000,
+    # gemini-3.5-flash spent 3,836 tokens thinking and was cut off (5 Dec 2026).
+    effort: low
+    maxTokens: 8000
+  # The direct reply to a message that needs no research (a statement, or a question the
+  # chat's earlier reports and saved files answer): it reads saved copies with read_artifact.
+  reply:
+    model: "gemini-3.8-flash"
+    fallbacks: ["gemini-3.5-flash"]
+    effort: low
     maxTokens: 4000
   # The offline eval judge (src/contextforge/evals/judge.py), never called inside a user
-  # request. With the Gemini profile it shares its models with the research stages; the eval
-  # CLI warns that it then grades its own pipeline's model family.
+  # request. It shares its model family with the research stages; the eval CLI warns of it.
   judge:
-    model: "gemini-3.5-flash"
-    fallbacks: ["gemini-3.5-flash-lite"]
+    model: "gemini-4-hydrogen"
+    fallbacks: ["gemini-3.8-flash"]
     effort: low
     maxTokens: 2000
-
-# Bedrock profile (before F17). Plan (bake-off 7 Nov 2026, docs/evals/plan-bakeoff-2026-11-07.md):
-# gpt-oss-120b, Qwen3-235B and Nova 2 Lite gave valid plans first try. Kimi K3.1 also did, at 45
-# times the cost and with no dependencies; to plan with it: model "global.moonshotai.kimi-k3.1",
-# fallbacks ["deepseek.v3.2", "apac.amazon.nova-pro-v1:0"].
-# stages:
-#   plan:
-#     model: "openai.gpt-oss-120b-1:0"
-#     fallbacks: ["qwen.qwen3-235b-a22b-2507-v1:0", "global.amazon.nova-2-lite-v1:0"]
-#     effort: high
-#     maxTokens: 4000
-#   # The lead researcher's review between rounds (F16): the planner's route, as it is the same
-#   # role reading the brief again. CONTEXTFORGE_PLANNER_MODEL / _FALLBACKS override it too.
-#   lead:
-#     model: "openai.gpt-oss-120b-1:0"
-#     fallbacks: ["qwen.qwen3-235b-a22b-2507-v1:0", "global.amazon.nova-2-lite-v1:0"]
-#     effort: high
-#     maxTokens: 4000
-#   # Qwen3-235B's tool loop has not been run live yet (the bake-off planned only).
-#   execute:
-#     model: "qwen.qwen3-235b-a22b-2507-v1:0"
-#     fallbacks: ["openai.gpt-oss-120b-1:0", "apac.amazon.nova-pro-v1:0"]
-#     effort: medium
-#     maxTokens: 4000
-#   # Conservative claim-support review, after deterministic snapshot/quote checks.
-#   cite:
-#     model: "global.amazon.nova-2-lite-v1:0"
-#     fallbacks: ["qwen.qwen3-235b-a22b-2507-v1:0"]
-#     effort: low
-#     maxTokens: 2000
-#   compress:
-#     model: "global.amazon.nova-2-lite-v1:0"
-#     fallbacks: ["apac.amazon.nova-lite-v1:0"]
-#     effort: low
-#     maxTokens: 1000
-#   # The report summary: one short call per completed request, routed like compress.
-#   summary:
-#     model: "global.amazon.nova-2-lite-v1:0"
-#     fallbacks: ["apac.amazon.nova-lite-v1:0"]
-#     effort: low
-#     maxTokens: 400
-#   report:
-#     model: "qwen.qwen3-235b-a22b-2507-v1:0"
-#     fallbacks: ["global.amazon.nova-2-lite-v1:0"]
-#     effort: medium
-#     maxTokens: 4000
-#   # The offline eval judge (src/contextforge/evals/judge.py), never called inside a user
-#   # request. No model serves a research stage above, so no model grades its own pipeline
-#   # (tests/test_judge.py checks it). Gemini (gemini-* ids, CONTEXTFORGE_GEMINI_API_KEY) first,
-#   # free and of another model family; without the key the judge uses DeepSeek on Bedrock.
-#   judge:
-#     model: "gemini-3.5-flash"
-#     fallbacks: ["gemini-3.5-flash-lite", "deepseek.v3.2"]
-#     effort: low
-#     maxTokens: 2000

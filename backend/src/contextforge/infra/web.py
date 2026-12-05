@@ -21,13 +21,12 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx
 
-from contextforge.core.context.tool_results import raw_result_id
-from contextforge.core.entities.artifact import Artifact, ArtifactKind, ArtifactStatus, IndexStatus
+from contextforge.core.context.tool_results import raw_result_id, save_snapshot
 from contextforge.core.ids import now_iso
 from contextforge.core.llm.base import ToolSpec
 from contextforge.core.repositories.base import ArtifactRepository
 from contextforge.core.repositories.memory import Repositories
-from contextforge.core.storage import BlobStore, raw_result_key
+from contextforge.core.storage import BlobStore
 from contextforge.core.tools.base import Tool, ToolContext, ToolPermission, ToolResult
 from contextforge.infra.web_guard import SeenUrls, WebRefusal, public_url, resolve_host
 
@@ -673,7 +672,7 @@ class WebSearchTool:
         ]
         data = "".join(f"{json.dumps(row, sort_keys=True)}\n" for row in rows).encode()
         name = f"{self.spec.name} result {tool_context.tool_call_id}"
-        _save_snapshot(self.artifacts, self.blobs, tool_context, artifact_id, name, _NDJSON, data)
+        save_snapshot(self.artifacts, self.blobs, tool_context, artifact_id, name, _NDJSON, data)
         self.seen.add(tool_context.task_id, [row["url"] for row in rows])
         return ToolResult(rows=rows, artifact_ids=[artifact_id])
 
@@ -720,7 +719,7 @@ class FetchURLTool:
         artifact_id = raw_result_id(tool_context.task_id, tool_context.tool_call_id)
         data = json.dumps(page, ensure_ascii=False).encode()
         name = snapshot_name(page["url"])
-        _save_snapshot(
+        save_snapshot(
             self.artifacts, self.blobs, tool_context, artifact_id, name, "application/json", data
         )
         header = {
@@ -744,34 +743,6 @@ def snapshot_name(url: str) -> str:
     host = re.sub(r"[^a-z0-9.-]", "", (parts.hostname or "").lower())
     slug = "-".join(re.findall(r"[a-z0-9]+", parts.path.lower()))[:40].strip("-")
     return f"{host}/{slug}" if slug else host
-
-
-def _save_snapshot(
-    artifacts: ArtifactRepository,
-    blobs: BlobStore,
-    tool_context: ToolContext,
-    artifact_id: str,
-    name: str,
-    media_type: str,
-    data: bytes,
-) -> None:
-    """Save ``data`` as a private raw_result Artifact of the calling user's chat; a replayed
-    call overwrites its own Artifact, as the result processor does."""
-    artifacts.save(
-        Artifact(
-            artifact_id=artifact_id,
-            user_id=tool_context.user_id,
-            chat_id=tool_context.chat_id,
-            kind=ArtifactKind.RAW_RESULT,
-            name=name,
-            media_type=media_type,
-            size_bytes=len(data),
-            storage_ref=blobs.put(raw_result_key(tool_context.chat_id, artifact_id), data),
-            status=ArtifactStatus.AVAILABLE,
-            index_status=IndexStatus.NOT_INDEXED,
-            created_at=now_iso(),
-        )
-    )
 
 
 def _guarded(work: Callable[[], ToolResult]) -> ToolResult:

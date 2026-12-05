@@ -1,0 +1,16 @@
+{
+  "Rules": [
+    {
+      "ID": "expire-raw-results",
+      "Filter": {"Prefix": "raw_result/"},
+      "Status": "Enabled",
+      "Expiration": {"Days": 7}
+    },
+    {
+      "ID": "expire-connector-results",
+      "Filter": {"Prefix": "connector_result/"},
+      "Status": "Enabled",
+      "Expiration": {"Days": 1}
+    }
+  ]
+}

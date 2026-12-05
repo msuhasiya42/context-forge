@@ -40,6 +40,24 @@ describe('chat flow', () => {
     expect(screen.queryByRole('list', { name: 'Attached files' })).not.toBeInTheDocument();
   });
 
+  it("renders the assistant's reply as markdown, not as raw symbols", async () => {
+    const seed = twoChatSeed();
+    seed.messages.push(
+      agentText(
+        'm-4',
+        'chat-budget',
+        'Noted. Add under **Skills**:\n\n- LangGraph\n- Vector databases',
+        '2026-11-02T09:01:00Z',
+      ),
+    );
+    renderApp(createMockClient({ seed }));
+
+    const log = await messageLog();
+    expect(await within(log).findByText('Skills', { selector: 'strong' })).toBeInTheDocument();
+    expect(within(log).getByText('LangGraph', { selector: 'li' })).toBeInTheDocument();
+    expect(within(log).queryByText(/\*\*Skills\*\*/)).not.toBeInTheDocument();
+  });
+
   it("takes an untitled chat's name from the server after the first send", async () => {
     const base = createMockClient({ seed: { chats: [], messages: [] }, replyDelayMs: 5 });
     const renameChat = vi.fn(base.renameChat);

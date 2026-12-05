@@ -62,7 +62,7 @@ def test_recording_client_writes_one_model_call_per_invocation() -> None:
     client.invoke(_req("execute"))
     calls = repositories.model_calls.list_by_request("m1")
     assert [c.stage for c in calls] == ["plan"]
-    assert calls[0].context_version == "mem:1|prompt:plan.6"
+    assert calls[0].context_version == "mem:1|prompt:plan.10"
 
 
 def test_recording_client_records_error_and_reraises() -> None:
@@ -181,22 +181,38 @@ def test_a_transcript_is_stored_per_call_redacted_and_never_fails_the_call() -> 
 
 
 def test_models_config_loads_the_shipped_routes_each_model_priced() -> None:
-    """F17: every stage on Gemini, flash first for the thinking stages and flash-lite first for
-    execute and the short ones, each falling back to the other; every model a stage may call
-    has a price row, so no call is charged the reserve for want of one."""
+    """F17: every stage on Gemini. Hydrogen plans and reviews (then 3.8 flash, 3.5 flash);
+    3.8 flash researches and writes the report; flash-lite runs the short checks (then 3.8
+    flash). Every model a stage may call has a price row, so no call is charged the reserve
+    for want of one."""
     config = load_models_config()
-    assert config.price_version == "2026-11-07"
-    flash, lite = "gemini-3.5-flash", "gemini-3.5-flash-lite"
-    for stage in ("plan", "lead", "report", "judge"):
-        assert _models(config.stages[stage].route) == (flash, (lite,))
-    for stage in ("execute", "cite", "compress", "summary"):
+    assert config.price_version == "2026-12-05"
+    hydrogen = "gemini-4-hydrogen"
+    flash, older, lite = "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"
+    for stage in ("plan", "lead"):
+        assert _models(config.stages[stage].route) == (hydrogen, (flash, older))
+    assert _models(config.stages["execute"].route) == (flash, (lite,))
+    assert _models(config.stages["report"].route) == (flash, (older,))
+    assert _models(config.stages["judge"].route) == (hydrogen, (flash,))
+    assert config.prices[hydrogen] == {
+        "inputPerMTok": 1.50,
+        "outputPerMTok": 7.50,
+        "cacheReadPerMTok": 0.075,
+    }
+    for stage in ("cite", "compress", "summary"):
         assert _models(config.stages[stage].route) == (lite, (flash,))
     assert config.stages["plan"].effort == "medium" and config.stages["compress"].max_tokens == 1000
     # Each route carries its stage's output cap, which the router sets on every call.
     assert config.stages["report"].route.max_tokens == config.stages["report"].max_tokens
     routed = {m for stage in config.stages.values() for m in (stage.model, *stage.fallbacks)}
     assert [m for m in routed if price_row(config.prices, m) is None] == []
+    # gemini-3.8-flash at its launch price, to 31 Dec 2026.
     assert config.prices[flash] == {
+        "inputPerMTok": 0.75,
+        "outputPerMTok": 3.75,
+        "cacheReadPerMTok": 0.075,
+    }
+    assert config.prices[older] == {
         "inputPerMTok": 1.50,
         "outputPerMTok": 9.00,
         "cacheReadPerMTok": 0.15,
@@ -228,35 +244,33 @@ def test_a_call_is_priced_from_its_usage_and_unknown_usage_is_charged_the_reserv
             unknown_cost_usd=0.10,
         )
 
-    pro = ModelRequest(stage="plan", model="apac.amazon.nova-pro-v1:0", system=[], messages=[])
+    pro = ModelRequest(stage="plan", model="gemini-3.5-flash", system=[], messages=[])
     recorder(ScriptedModel({"plan": [ModelResponse(usage=usage)]})).invoke(pro)
     with pytest.raises(ModelTimeout):
         recorder(TimesOut()).invoke(pro)
     priced, timed_out = repositories.model_calls.list_by_request("m1")
-    assert priced.model == "bedrock/apac.amazon.nova-pro-v1:0"
-    assert priced.price_version == "2026-11-07"
-    # Sydney list price (F9): $0.84 / $3.36 per million tokens
-    assert priced.estimated_cost_usd == pytest.approx((31_920 * 0.84 + 2_724 * 3.36) / 1e6)
+    assert priced.model == "gemini/gemini-3.5-flash"
+    assert priced.price_version == "2026-12-05"
+    # gemini-3.5-flash, paid tier: $1.50 / $9.00 per million tokens
+    assert priced.estimated_cost_usd == pytest.approx((31_920 * 1.50 + 2_724 * 9.00) / 1e6)
     assert timed_out.usage is None and timed_out.estimated_cost_usd == 0.10
 
 
 def test_spend_cap_admits_more_than_ten_cheap_calls() -> None:
-    """Live finding L-1 (on Nova Lite): the flat reserve recorded per call refused the eleventh
-    call."""
+    """Live finding L-1 (then on Nova Lite): the flat reserve recorded per call refused the
+    eleventh call."""
     reply = ModelResponse(text="ok", usage=Usage(input_tokens=3_192, output_tokens=272))
     worker_dependencies = make_deps(ScriptedModel({"execute": [reply] * 12}))
     worker_dependencies.settings = Settings(
         _env_file=None, request_max_usd=1.0, call_reserve_usd=0.10
     )
     worker_dependencies.prices = load_models_config().prices
-    request = ModelRequest(
-        stage="execute", model="apac.amazon.nova-lite-v1:0", system=[], messages=[]
-    )
+    request = ModelRequest(stage="execute", model="gemini-3.5-flash-lite", system=[], messages=[])
     model = worker_dependencies.model_for("m1")
     for _ in range(12):
         model.invoke(request)
     calls = worker_dependencies.repositories.model_calls.list_by_request("m1")
-    assert len(calls) == 12 and sum(c.estimated_cost_usd or 0 for c in calls) < 0.01
+    assert len(calls) == 12 and sum(c.estimated_cost_usd or 0 for c in calls) < 0.03
 
 
 def test_forty_calls_on_a_free_model_never_trip_the_spend_cap(monkeypatch) -> None:
@@ -340,7 +354,9 @@ def test_a_throttled_call_that_falls_back_leaves_no_reserve_but_unknown_paid_usa
     """A paid model refused for rate never generated, so it is charged $0 and its fallback
     runs at its own price. A paid call whose usage is unknown after it may have generated (a
     timeout) is still charged the reserve, and the cap counts it."""
-    pro, lite = "apac.amazon.nova-pro-v1:0", "apac.amazon.nova-lite-v1:0"
+    # The primary reserves ~$0.022 a call (flash-lite at the context cap), so a third timeout
+    # still fits the $0.25 cap below.
+    pro, lite = "gemini-3.5-flash-lite", "gemini-3.5-flash"
     answer = ModelResponse(text="ok", usage=Usage(input_tokens=1_000, output_tokens=100))
     throttled = ModelThrottled("ThrottlingException")
     model = ByModel({pro: [throttled, throttled] + [ModelTimeout("no answer")] * 4, lite: [answer]})
@@ -351,7 +367,7 @@ def test_a_throttled_call_that_falls_back_leaves_no_reserve_but_unknown_paid_usa
     assert worker_dependencies.model_for("m1").invoke(request).text == "ok"
     first, second, served = worker_dependencies.repositories.model_calls.list_by_request("m1")
     assert first.estimated_cost_usd == second.estimated_cost_usd == 0.0
-    assert served.model == f"bedrock/{lite}" and served.estimated_cost_usd < 0.001
+    assert served.model == f"gemini/{lite}" and served.estimated_cost_usd < 0.005
     assert worker_dependencies.pending_calls["m1"] == []
 
     worker_dependencies.routes = {Stage.PLAN: ModelRoute(pro, ())}
@@ -412,12 +428,13 @@ def test_three_concurrent_calls_are_all_admitted_under_the_smoke_cap() -> None:
 
 
 def test_spend_cap_refuses_a_call_whose_worst_case_would_pass_it() -> None:
-    """A Nova Pro planner call reserves its worst case (~$0.047); after $0.01 spent, a $0.05 cap
-    refuses it before the provider is called, and nothing is recorded for it."""
+    """A gemini-3.5-flash-lite planner call reserves its worst case (~$0.032 at the plan
+    stage's 8,000-token cap); after ~$0.005 spent, a $0.035 cap refuses it before the provider
+    is called, and nothing is recorded."""
     spent = ModelResponse(text="ok", usage=Usage(input_tokens=10_000, output_tokens=625))
     model = ScriptedModel({"plan": [spent, spent]})
-    worker_dependencies = _capped_deps(model, 0.05)
-    request = ModelRequest(stage="plan", model="apac.amazon.nova-pro-v1:0", system=[], messages=[])
+    worker_dependencies = _capped_deps(model, 0.035)
+    request = ModelRequest(stage="plan", model="gemini-3.5-flash-lite", system=[], messages=[])
     budgeted = worker_dependencies.model_for("m1")
     budgeted.invoke(request)
     with pytest.raises(ModelError, match="^Request spend budget exhausted\\.$"):
@@ -440,7 +457,7 @@ def test_deadline_refuses_a_call_once_the_segment_has_run_past_it() -> None:
 
 def test_prompt_version_mapping() -> None:
     stages = (Stage.PLAN, Stage.EXECUTE, Stage.COMPRESS, Stage.CITE)
-    assert [prompt_version(s) for s in stages] == ["plan.6", "execute.11", "compress.2", "cite.2"]
+    assert [prompt_version(s) for s in stages] == ["plan.10", "execute.14", "compress.2", "cite.2"]
 
 
 def test_load_prompt_reads_file() -> None:
@@ -472,11 +489,11 @@ def test_a_call_goes_to_the_fallback_while_its_model_is_down_then_back_after_the
     assert model.sent == ["primary", "primary", "fallback", "fallback", "primary"]
     records = worker_dependencies.repositories.model_calls.list_by_request("m1")
     assert [(c.model, c.outcome) for c in records] == [
-        ("bedrock/primary", "ERROR"),
-        ("bedrock/primary", "ERROR"),
-        ("bedrock/fallback", "COMPLETED"),
-        ("bedrock/fallback", "COMPLETED"),
-        ("bedrock/primary", "COMPLETED"),
+        ("gemini/primary", "ERROR"),
+        ("gemini/primary", "ERROR"),
+        ("gemini/fallback", "COMPLETED"),
+        ("gemini/fallback", "COMPLETED"),
+        ("gemini/primary", "COMPLETED"),
     ]
     assert records[2].metadata == {"requested_model": "primary"} and records[4].metadata == {}
 
@@ -518,13 +535,13 @@ def test_settings_override_the_primary_and_the_fallbacks_of_their_stages() -> No
     config = load_models_config()
     settings = Settings(
         _env_file=None,
-        planner_model="global.moonshotai.kimi-k3.1",
-        planner_fallbacks=" deepseek.v3.2, apac.amazon.nova-pro-v1:0 ,",
+        planner_model="gemini-3.5-flash-lite",
+        planner_fallbacks=" gemini-3.5-flash, gemini-3.5-flash-lite ,",
         executor_fallbacks="",
     )
     routes = stage_routes(config, settings)
     expected_plan = ModelRoute(
-        "global.moonshotai.kimi-k3.1", ("deepseek.v3.2", "apac.amazon.nova-pro-v1:0")
+        "gemini-3.5-flash-lite", ("gemini-3.5-flash", "gemini-3.5-flash-lite")
     )
     planner_routes = [routes[s] for s in (Stage.PLAN, Stage.LEAD, Stage.CITE)]
     assert {_models(r) for r in planner_routes} == {_models(expected_plan)}
@@ -543,7 +560,7 @@ def test_a_request_refused_as_invalid_costs_nothing_but_a_content_filter_stop_is
     from contextforge.core.llm.errors import ModelRejected, ModelRequestInvalid
     from contextforge.core.llm.recording import refused_before_generation
 
-    pro = "apac.amazon.nova-pro-v1:0"
+    pro = "gemini-3.5-flash"
     model = ByModel({pro: [ModelRequestInvalid("HTTP 400"), ModelRejected("content_filter")]})
     worker_dependencies = _capped_deps(model, 0.25, call_reserve_usd=0.05, model_retries=0)
     worker_dependencies.routes = {Stage.PLAN: ModelRoute(pro, ())}

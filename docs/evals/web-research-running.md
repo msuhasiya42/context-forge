@@ -22,7 +22,7 @@ or use the findings fallback; they do not silently become successful verificatio
 
 ## First acceptance check
 
-Use [the API runner](../api-testing.md) to submit and capture a run without manual UI input.
+Use [the API runner](../guides/api-testing.md) to submit and capture a run without manual UI input.
 It saves a normal chat that can also be inspected in the UI. The older capture command below
 remains useful for an already completed run.
 
@@ -38,7 +38,7 @@ report. Do not equate successful parsing with a correct answer.
 
 ## Capture an existing run without starting another
 
-After running [case 001](../../evals/cases/web-research-suite.md) in the app, use the chat and
+After running [case 001](../../backend/evals/cases/web-research-suite.md) in the app, use the chat and
 request message IDs from the API response/Deep Dive network payload:
 
 ```sh
@@ -72,7 +72,7 @@ and the command exits 2. It must not be reported as a successful golden run.
 ## Add adjudicated support labels
 
 Use the returned `bundleHash` to bind reviews to the exact report, full deliverable and source
-capture. Review each claim once, inspect the narrative, and score using [the shared rubric](../../evals/cases/web-research-suite.md).
+capture. Review each claim once, inspect the narrative, and score using [the shared rubric](../../backend/evals/cases/web-research-suite.md).
 Example shape, with placeholders that must be replaced after review:
 
 ```json

@@ -11,10 +11,12 @@ mypy (tests, decoded JSON) may pass the plain string, and the stored field must 
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from contextforge.core.entities.artifact import Artifact, ArtifactStatus
 from contextforge.core.entities.chat import Chat
+from contextforge.core.entities.integration import IntegrationConnection, IntegrationTool
 from contextforge.core.entities.message import (
     Message,
     RequestMessage,
@@ -27,6 +29,8 @@ from contextforge.core.ids import now_iso
 from contextforge.core.repositories.base import (
     ArtifactRepository,
     ChatRepository,
+    IntegrationConnectionRepository,
+    IntegrationToolRepository,
     MessageRepository,
     ModelCallRepository,
     StaleStatusError,
@@ -49,10 +53,14 @@ class InMemoryMessages:
             )
             return count
 
-    def set_request_brief(self, chat_id: str, message_id: str, brief: str) -> None:
+    def set_request_research_brief(
+        self, chat_id: str, message_id: str, research_brief: str
+    ) -> None:
         with self._lock:
             current = self._request(chat_id, message_id)
-            self._messages[(chat_id, message_id)] = current.model_copy(update={"brief": brief})
+            self._messages[(chat_id, message_id)] = current.model_copy(
+                update={"research_brief": research_brief}
+            )
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -290,9 +298,49 @@ class InMemoryUsers:
             return self._users.get(user_id)
 
 
+class InMemoryIntegrationConnections:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._connections: dict[tuple[str, str], IntegrationConnection] = {}
+
+    def get(self, user_id: str, integration_id: str) -> IntegrationConnection | None:
+        with self._lock:
+            return self._connections.get((user_id, integration_id))
+
+    def save(self, connection: IntegrationConnection) -> None:
+        with self._lock:
+            self._connections[(connection.user_id, connection.integration_id)] = connection
+
+    def delete(self, user_id: str, integration_id: str) -> None:
+        with self._lock:
+            self._connections.pop((user_id, integration_id), None)
+
+
+class InMemoryIntegrationTools:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._tools: dict[str, dict[str, IntegrationTool]] = {}
+        self._synced_at: dict[str, datetime] = {}
+
+    def list_for(self, integration_id: str) -> list[IntegrationTool]:
+        with self._lock:
+            return list(self._tools.get(integration_id, {}).values())
+
+    def synced_at(self, integration_id: str) -> datetime | None:
+        with self._lock:
+            return self._synced_at.get(integration_id)
+
+    def replace(
+        self, integration_id: str, tools: list[IntegrationTool], synced_at: datetime
+    ) -> None:
+        with self._lock:
+            self._tools[integration_id] = {tool.name: tool for tool in tools}
+            self._synced_at[integration_id] = synced_at
+
+
 @dataclass
 class Repositories:
-    """The five repositories a service or the worker needs, typed by their Protocols."""
+    """The application repositories, typed by their Protocols."""
 
     messages: MessageRepository
     tasks: TaskRepository
@@ -300,6 +348,11 @@ class Repositories:
     artifacts: ArtifactRepository
     chats: ChatRepository
     users: UserRepository = field(default_factory=InMemoryUsers)
+    # Connector records are process-local even in AWS mode until DynamoDB adapters are added.
+    integration_connections: IntegrationConnectionRepository = field(
+        default_factory=InMemoryIntegrationConnections
+    )
+    integration_tools: IntegrationToolRepository = field(default_factory=InMemoryIntegrationTools)
 
     @classmethod
     def in_memory(cls) -> "Repositories":

@@ -2,7 +2,7 @@
 import { createHttpClient } from './httpClient';
 import { createMockClient } from './mockClient';
 import type { ModelCallTranscript, RequestTrace } from './traceTypes';
-import type { Chat, Message, StreamEvent, UserMemory } from './types';
+import type { Chat, Integration, IntegrationTool, Message, StreamEvent, UserMemory } from './types';
 
 export interface ApiClient {
   streamRequest?(
@@ -17,6 +17,10 @@ export interface ApiClient {
     content: string,
   ): Promise<Message>;
   cancelRequest?(chatId: string, requestId: string): Promise<Message>;
+  listIntegrations?(): Promise<Integration[]>;
+  listIntegrationTools?(integrationId: string): Promise<IntegrationTool[]>;
+  connectIntegration?(integrationId: string): Promise<string>;
+  disconnectIntegration?(integrationId: string): Promise<void>;
   getMemory?(): Promise<UserMemory>;
   /** The stored text of a deliverable Artifact, such as a long report's markdown. */
   getArtifactContent?(chatId: string, artifactId: string): Promise<string>;

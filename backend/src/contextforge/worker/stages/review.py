@@ -17,6 +17,7 @@ from langchain_core.messages import HumanMessage
 from pydantic import Field, ValidationError
 
 from contextforge.core.context.prompts import load_prompt, prompt_version
+from contextforge.core.context.tool_results import is_research_locator
 from contextforge.core.entities import Entity
 from contextforge.core.entities.message import ReportBody
 from contextforge.core.entities.model_call import Stage
@@ -30,6 +31,7 @@ from contextforge.worker.stages.citation_checks import (
     _owned_records,
     _record_text,
     check_citations,
+    owned_snapshot_text,
 )
 from contextforge.worker.stages.errors import one_line
 
@@ -94,12 +96,18 @@ def review_statement_support(
     packets: list[dict[str, Any]],
     worker_dependencies: WorkerDependencies,
 ) -> dict[str, SupportAssessment]:
-    """Review explicit statements against their supplied evidence; omit unchecked IDs."""
+    """Review explicit statements against their supplied evidence; omit unchecked IDs.
+
+    A statement with a number found neither in its evidence nor in the request (its goal and
+    period) is unsupported without a model call. Numbers from the request, such as the year
+    asked about, frame a statement rather than claim something; the statement still goes to
+    the support review."""
     ready: list[dict[str, Any]] = []
     verdicts: dict[str, SupportAssessment] = {}
+    asked = _numbers(request_state["goal"] + " " + json.dumps(request_state.get("period") or {}))
     for packet in packets:
         evidence = json.dumps(packet["evidence"], ensure_ascii=False)
-        missing = sorted(_numbers(packet["text"]) - _numbers(evidence))
+        missing = sorted(_numbers(packet["text"]) - _numbers(evidence) - asked)
         if missing:
             verdicts[packet["id"]] = SupportAssessment(
                 id=packet["id"],
@@ -188,22 +196,34 @@ def _fact_packet(
 ) -> dict[str, Any]:
     evidence = []
     for ref in fact["evidence_refs"]:
-        if ref.get("locator", {}).get("kind") != "url":
+        locator = ref.get("locator", {})
+        if not is_research_locator(locator.get("kind", ""), locator.get("value", "")):
             continue
         artifact = worker_dependencies.repositories.artifacts.get(
             request_state["chat_id"], ref["artifact_id"]
         )
+        if locator["kind"] == "section":
+            text = owned_snapshot_text(artifact, request_state, worker_dependencies)
+            if text is not None:
+                quote = " ".join((ref.get("excerpt") or "").split())
+                evidence.append(
+                    {
+                        "artifactId": ref["artifact_id"],
+                        "quote": quote,
+                        "context": _near_quote(text, quote),
+                        "sourceKind": "integration",
+                    }
+                )
+            continue
         for record in _owned_records(artifact, request_state, worker_dependencies):
             if record.get("url") != ref["locator"]["value"]:
                 continue
-            text = " ".join(_record_text(record).split())
             excerpt = " ".join((ref.get("excerpt") or "").split())
-            at = max(0, text.casefold().find(excerpt.casefold()))
             evidence.append(
                 {
                     "url": record["url"],
                     "quote": excerpt,
-                    "context": text[max(0, at - 350) : at + len(excerpt) + 700],
+                    "context": _near_quote(_record_text(record), excerpt),
                     "publishedAt": record.get("publishedAt"),
                     "sourceKind": record.get(
                         "sourceKind", "page" if "text" in record else "search"
@@ -211,6 +231,12 @@ def _fact_packet(
                 }
             )
     return {"id": identity, "text": fact["text"], "evidence": evidence}
+
+
+def _near_quote(text: str, excerpt: str) -> str:
+    normalized = " ".join(text.split())
+    at = max(0, normalized.casefold().find(excerpt.casefold()))
+    return normalized[max(0, at - 350) : at + len(excerpt) + 700]
 
 
 def _numbers(text: str) -> set[str]:

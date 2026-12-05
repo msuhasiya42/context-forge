@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, TypeAdapter
+from pydantic import Field, TypeAdapter, model_validator
 
 from contextforge.core.entities import Entity
 from contextforge.core.entities.task import Confidence
@@ -131,8 +131,20 @@ class RequestMessage(_MessageFields):
     failure_reason: str | None = None
     # Durable request-wide search/fetch admissions; never reset by a retry or resume.
     web_tool_calls: int = Field(default=0, ge=0)
-    # The lead researcher's plan for the request (F16), set once planned; None before.
-    brief: str | None = None
+    # The research brief (F16): the plan's acceptance criteria (what a complete answer needs
+    # and the effort chosen), set once planned and revised by the lead; None before.
+    research_brief: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_brief(cls, data: Any) -> Any:
+        """Records saved before 5 Dec 2026 name the field ``brief``; read it as the brief."""
+        if isinstance(data, dict) and "brief" in data:
+            data = dict(data)
+            legacy = data.pop("brief")
+            if data.get("researchBrief") is None and data.get("research_brief") is None:
+                data["researchBrief"] = legacy
+        return data
 
 
 class ClarificationMessage(_RequestEntryFields):

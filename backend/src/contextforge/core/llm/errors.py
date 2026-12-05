@@ -30,8 +30,8 @@ class ModelUnreachable(ModelUnavailable):
 
 
 class ModelOverloaded(ModelUnavailable):
-    """The provider answered that it cannot serve the call now (HTTP 503, Bedrock's
-    ServiceUnavailableException): a refusal before generation, so it used no tokens."""
+    """The provider answered that it cannot serve the call now (HTTP 503): a refusal before
+    generation, so it used no tokens."""
 
 
 class ModelThrottled(ModelError):

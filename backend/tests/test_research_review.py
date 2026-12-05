@@ -135,7 +135,7 @@ def test_the_summary_is_reviewed_with_the_parts_it_says_were_not_answered() -> N
             return ModelResponse(structured={"reviews": reviews})
 
     deps = make_deps(Reviewer())
-    state = {"request_message_id": "r1", "memory": {"version": "1"}, "chat_id": "c1"}
+    state = {"request_message_id": "r1", "memory": {"version": "1"}, "chat_id": "c1", "goal": "x"}
     body = ReportBody(claims=[], inputs_consulted=[], uncertainties=[], coverage={})
     _, held = review_summary_and_conclusions(
         state, body, "The signatories were not answered.", deps, ["Not answered: Signatories"]
@@ -170,3 +170,42 @@ def test_the_active_prompts_render_their_limits_with_no_placeholder_left() -> No
     assert f"at most {MAX_FACTS_PER_RESULT} facts" in " ".join(execute.split())
     for stage in (Stage.EXECUTE, Stage.CITE, Stage.REPORT):  # the old test topic is gone
         assert "hallucination" not in load_prompt(prompt_version(stage))
+
+
+def test_numbers_from_the_request_do_not_withhold_a_statement_but_unsourced_ones_do() -> None:
+    """Live, 5 Dec 2026: "In 2026, ..." claims were withheld because the year the user asked
+    about was not in the page quoted. Numbers from the request now go to the support review;
+    a number in neither the evidence nor the request is still unsupported without a call."""
+    import json as _json
+
+    from contextforge.core.llm.base import ModelRequest, ModelResponse
+    from contextforge.worker.stages.review import review_statement_support
+
+    sent: list[ModelRequest] = []
+
+    class Reviewer:
+        def invoke(self, request: ModelRequest) -> ModelResponse:
+            sent.append(request)
+            reviews = [{"id": "year", "verdict": "supported", "reason": "quoted"}]
+            return ModelResponse(structured={"reviews": reviews})
+
+    state = {
+        "request_message_id": "r1",
+        "memory": {"version": "1"},
+        "chat_id": "c1",
+        "goal": "Which AI engineering skills are employers asking for in 2026?",
+        "period": {"start": "2026-01-01", "end": "2026-12-31"},
+    }
+    evidence = [{"quote": "Employers list LangGraph and evals among required skills."}]
+    packets = [
+        {"id": "year", "text": "In 2026, employers ask for LangGraph.", "evidence": evidence},
+        {"id": "made-up", "text": "73% of employers ask for LangGraph.", "evidence": evidence},
+    ]
+    verdicts = review_statement_support(state, packets, make_deps(Reviewer()))
+
+    assert verdicts["year"].verdict == "supported"
+    assert verdicts["made-up"].verdict == "unsupported"
+    assert verdicts["made-up"].reason == "Numbers absent from the cited evidence: 73"
+    [request] = sent
+    reviewed = _json.loads(request.messages[0].content)["statements"]
+    assert [s["id"] for s in reviewed] == ["year"]

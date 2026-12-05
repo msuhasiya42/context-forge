@@ -1,32 +1,44 @@
 """Composition root for the real model, web tools and selectable application persistence."""
 
 import logging
+import os
+import sqlite3
 from collections.abc import Callable, Mapping
 from functools import cache
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any
 
 import boto3  # type: ignore[import-untyped]
 import httpx
 from botocore.config import Config  # type: ignore[import-untyped]
+from botocore.exceptions import ClientError  # type: ignore[import-untyped]
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph_checkpoint_aws import DynamoDBSaver  # type: ignore[import-untyped]
 from pydantic import SecretStr
 
 from contextforge.core.context.budgets import load_budgets
 from contextforge.core.entities.model_call import Stage
-from contextforge.core.llm.base import ModelClient, ModelRequest, ModelResponse
+from contextforge.core.integration_config import load_integrations
+from contextforge.core.llm.base import ModelClient
 from contextforge.core.llm.config import ModelRoute, ModelsConfig, load_models_config
-from contextforge.core.llm.errors import ModelAccessDenied
 from contextforge.core.llm.recording import PriceTable
 from contextforge.core.llm.scripted import ScriptedModel
 from contextforge.core.queue import InProcessQueue, Queue
 from contextforge.core.repositories.memory import Repositories
+from contextforge.core.resilience import ResilientCalls, RetryPolicy
+from contextforge.core.services.integrations import IntegrationService
 from contextforge.core.settings import Settings
 from contextforge.core.storage import BlobStore, MemoryBlobStore
 from contextforge.infra.aws import S3Blobs, SqsQueue, dynamo_repositories
-from contextforge.infra.bedrock import BedrockModel
-from contextforge.infra.gemini import GeminiModel, RequestPacer, is_gemini_model
+from contextforge.infra.gemini import GeminiModel, RequestPacer
+from contextforge.infra.mcp_client import McpClient
+from contextforge.infra.oauth import OAuthClient
+from contextforge.infra.token_cipher import TokenCipher
 from contextforge.infra.tracing import RequestTracer, langsmith_client
 from contextforge.infra.web import PublicWebClient, web_tools
 from contextforge.worker.dependencies import WorkerDependencies
+from contextforge.worker.tools.read_artifact import ReadArtifactTool
 from contextforge.worker.tools.sql_query import SqlQueryTool
 
 logger = logging.getLogger(__name__)
@@ -45,10 +57,8 @@ def build_worker(settings: Settings) -> WorkerDependencies:
     models = load_models_config(settings.models_config_path)
     routes = stage_routes(models, settings)
     model: ModelClient = ScriptedModel({})
-    provider: str | Callable[[str], str] = settings.model_backend
-    if settings.model_backend == "bedrock":
-        model = research_model_client(session, settings, models, routes)
-        provider = model_provider
+    if settings.model_backend == "gemini":
+        model = research_model_client(settings, models)
     web = PublicWebClient(
         provider=settings.search_provider,
         api_key=_secret(settings.serper_api_key),
@@ -68,15 +78,52 @@ def build_worker(settings: Settings) -> WorkerDependencies:
         tools=tracer.tools(
             {
                 "sql_query": SqlQueryTool(repositories.artifacts, blobs),
+                "read_artifact": ReadArtifactTool(
+                    repositories.artifacts, blobs, settings.web_max_chars
+                ),
                 **web_tools(web, repositories, blobs),
             }
         ),
         tracer=tracer,
         price_version=models.price_version,
         prices=models.prices,
-        model_provider=provider,
+        model_provider=settings.model_backend,
         routes=routes,
         settings=settings,
+        integrations=_integrations(settings, repositories),
+    )
+
+
+def _integrations(settings: Settings, repositories: Repositories) -> IntegrationService:
+    catalog = load_integrations(settings.integrations_config_path)
+    local_credentials = {
+        "CONTEXTFORGE_GDRIVE_CLIENT_ID": _secret(settings.gdrive_client_id),
+        "CONTEXTFORGE_GDRIVE_CLIENT_SECRET": _secret(settings.gdrive_client_secret),
+    }
+    credential_names = {
+        name for app in catalog.values() for name in (app.client_id_env, app.client_secret_env)
+    }
+    credentials = {
+        name: value
+        for name in credential_names
+        if (value := local_credentials.get(name) or os.getenv(name))
+    }
+    key = _secret(settings.token_key)
+    # Connector callers share the HTTP pool. Provider cookies must stay out of later users' calls.
+    cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=()))
+    http = httpx.Client(cookies=cookies)
+    timeout = settings.web_timeout_seconds
+    return IntegrationService(
+        catalog,
+        repositories,
+        oauth=OAuthClient(http, credentials, settings.oauth_redirect_url, timeout=timeout),
+        mcp=McpClient(http, timeout=timeout, max_bytes=settings.connector_max_bytes),
+        cipher=TokenCipher(key) if key else None,
+        resilience=ResilientCalls(
+            RetryPolicy(settings.mcp_retry_delays_seconds, settings.mcp_retry_jitter_fraction),
+            failure_threshold=settings.mcp_circuit_failure_threshold,
+            open_seconds=settings.mcp_circuit_open_seconds,
+        ),
     )
 
 
@@ -129,55 +176,50 @@ def _persistence(session: Any, settings: Settings) -> tuple[Repositories, BlobSt
     )
 
 
-def bedrock_model(session: Any, settings: Settings) -> BedrockModel:
-    """Bedrock with one client per read timeout. botocore's retries are off: BudgetedModel's
-    bounded retry is the only one, so each attempt is admitted and recorded once."""
-
-    def client(read_timeout: int) -> Any:
-        config = Config(
-            connect_timeout=5, read_timeout=read_timeout, retries={"total_max_attempts": 1}
+def build_checkpointer(settings: Settings) -> tuple[BaseCheckpointSaver[Any], Callable[[], None]]:
+    """The graph checkpointer and what closes it. With ``checkpoint_store`` "dynamodb", DynamoDB
+    with checkpoints over 350 KB offloaded to S3 under ``checkpoints/``, so a worker on any
+    machine resumes a request another started; reads are strongly consistent, so a resume right
+    after a crash sees every write. Otherwise the local SQLite file, which only a process on the
+    same disk can resume."""
+    if settings.checkpoint_store == "dynamodb":
+        session = aws_session(settings)
+        _require_table(session, settings.checkpoint_table)
+        saver = DynamoDBSaver(
+            table_name=settings.checkpoint_table,
+            session=session,
+            boto_config=Config(connect_timeout=5),
+            ttl_seconds=settings.checkpoint_ttl_days * 86_400,
+            s3_offload_config={"bucket_name": settings.s3_bucket, "key_prefix": "checkpoints"},
+            consistent_read=True,
         )
-        return session.client("bedrock-runtime", config=config)
-
-    planner = client(settings.planner_timeout_seconds)
-    return BedrockModel(
-        client(settings.executor_timeout_seconds),
-        # The offline judge reads long reports and page context, so it waits like the planner.
-        by_stage={
-            Stage.PLAN: planner,
-            Stage.LEAD: planner,
-            Stage.CITE: planner,
-            Stage.JUDGE: planner,
-        },
-    )
+        return saver, lambda: None
+    settings.checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(settings.checkpoint_path, check_same_thread=False)
+    return SqliteSaver(connection), connection.close
 
 
-def research_model_client(
-    session: Any, settings: Settings, models: ModelsConfig, routes: Mapping[Stage, ModelRoute]
-) -> "ByProvider":
-    """The research stages' provider client: Gemini for gemini-* ids, Bedrock for the rest.
-    ``ValueError`` at startup when a research stage routes to Gemini and no key is set, rather
-    than every request failing on its first call."""
-    gemini = None
-    if "gemini" in research_providers(routes):
-        if settings.gemini_api_key is None:
-            raise ValueError(
-                "A research stage in config/models.yaml routes to Gemini: set "
-                "CONTEXTFORGE_GEMINI_API_KEY, or switch the stages back to the Bedrock profile."
-            )
-        efforts = {Stage(name): stage.effort for name, stage in models.stages.items()}
-        gemini = gemini_model(settings, settings.gemini_api_key, efforts)
-    return ByProvider(bedrock_model(session, settings), gemini)
+def _require_table(session: Any, table: str) -> None:
+    """``ValueError`` at startup when the checkpoint table is missing, rather than every request
+    failing at its first checkpoint write."""
+    try:
+        session.client("dynamodb").describe_table(TableName=table)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] != "ResourceNotFoundException":
+            raise
+        raise ValueError(
+            f"Checkpoint table {table} not found: run scripts/create_checkpoint_table.py."
+        ) from exc
 
 
-def research_providers(routes: Mapping[Stage, ModelRoute]) -> set[str]:
-    """The providers the research stages may call (the offline judge left out)."""
-    return {
-        model_provider(model)
-        for stage, route in routes.items()
-        if stage != Stage.JUDGE
-        for model in (route.primary, *route.fallbacks)
-    }
+def research_model_client(settings: Settings, models: ModelsConfig) -> GeminiModel:
+    """The research stages' model client: Gemini, with each stage's reasoning effort.
+    ``ValueError`` at startup when no key is set, rather than every request failing on its first
+    call."""
+    if settings.gemini_api_key is None:
+        raise ValueError("Set CONTEXTFORGE_GEMINI_API_KEY: every research stage runs on Gemini.")
+    efforts = {Stage(name): stage.effort for name, stage in models.stages.items()}
+    return gemini_model(settings, settings.gemini_api_key, efforts)
 
 
 def gemini_model(
@@ -196,33 +238,12 @@ def gemini_model(
     )
 
 
-class ByProvider:
-    """Sends a call for a Gemini model id to Gemini and every other call to Bedrock."""
-
-    def __init__(self, bedrock: ModelClient, gemini: ModelClient | None) -> None:
-        self._bedrock, self._gemini = bedrock, gemini
-
-    def invoke(self, request: ModelRequest) -> ModelResponse:
-        if not is_gemini_model(request.model):
-            return self._bedrock.invoke(request)
-        if self._gemini is None:
-            # Access denied routes to the next model, as Gemini refusing the key would.
-            raise ModelAccessDenied(f"{request.model} needs CONTEXTFORGE_GEMINI_API_KEY.")
-        return self._gemini.invoke(request)
-
-
-def model_provider(model_id: str) -> str:
-    """The provider recorded on a ModelCall (``<provider>/<model id>``)."""
-    return "gemini" if is_gemini_model(model_id) else "bedrock"
-
-
-def judge_model_client(settings: Settings, reasoning_effort: str | None = None) -> ByProvider:
-    """The offline judge's provider client: Gemini when a key is set, Bedrock for the rest."""
-    gemini = None
-    if settings.gemini_api_key is not None:
-        efforts = {Stage.JUDGE: reasoning_effort} if reasoning_effort else {}
-        gemini = gemini_model(settings, settings.gemini_api_key, efforts)
-    return ByProvider(bedrock_model(aws_session(settings), settings), gemini)
+def judge_model_client(settings: Settings, reasoning_effort: str | None = None) -> GeminiModel:
+    """The offline judge's model client. ``ValueError`` without a Gemini key."""
+    if settings.gemini_api_key is None:
+        raise ValueError("Set CONTEXTFORGE_GEMINI_API_KEY: the judge runs on Gemini.")
+    efforts = {Stage.JUDGE: reasoning_effort} if reasoning_effort else {}
+    return gemini_model(settings, settings.gemini_api_key, efforts)
 
 
 @cache

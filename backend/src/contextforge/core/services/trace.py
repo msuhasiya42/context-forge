@@ -15,6 +15,8 @@ from contextforge.core.entities.message import (
     Message,
     ReportMessage,
     RequestMessage,
+    Sender,
+    TextMessage,
 )
 from contextforge.core.entities.model_call import ModelCall, Stage
 from contextforge.core.entities.task import Task, TaskStatus
@@ -55,14 +57,20 @@ def build_trace(records: TraceRecords) -> dict[str, Any]:
     def summaries(calls: list[ModelCall]) -> list[dict[str, Any]]:
         return [call_summary(c, tool_calls.get(c.model_call_id, [])) for c in calls]
 
-    # Outside a task the model is called by the planner, the lead between rounds and, once,
-    # for the report's summary.
+    # Outside a task the model is called by the planner, the lead between rounds, the reply to
+    # a message that needed no research, and the report's writers.
     lead_stages = (Stage.PLAN, Stage.LEAD)
-    report_calls = [c for c in by_task[None] if c.stage not in lead_stages]
-    by_task[None] = [c for c in by_task[None] if c.stage in lead_stages]
+    outside = by_task[None]
+    reply_calls = [c for c in outside if c.stage == Stage.REPLY]
+    report_calls = [c for c in outside if c.stage not in (*lead_stages, Stage.REPLY)]
+    by_task[None] = [c for c in outside if c.stage in lead_stages]
 
     request = records.request
     report = next((m for m in records.entries if isinstance(m, ReportMessage)), None)
+    reply = next(
+        (m for m in records.entries if isinstance(m, TextMessage) and m.sender == Sender.ASSISTANT),
+        None,
+    )
     return {
         "request": {
             "messageId": request.message_id,
@@ -84,7 +92,9 @@ def build_trace(records: TraceRecords) -> dict[str, Any]:
             {**wire(task), "calls": summaries(by_task[task.task_id])} for task in records.tasks
         ],
         "report": _report_summary(report, summaries(report_calls)),
-        "events": trace_events(records, by_task, tool_calls, report),
+        "reply": _reply_summary(reply, summaries(reply_calls)),
+        "events": trace_events(records, by_task, tool_calls, report)
+        + _reply_events(reply_calls, reply),
     }
 
 
@@ -255,6 +265,26 @@ def _report_summary(
         "uncertainties": len(report.report.uncertainties),
         "calls": calls,
     }
+
+
+def _reply_summary(reply: TextMessage | None, calls: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The reply to a message that needed no research, and the calls that wrote it (reads of
+    saved files included); None when the request was researched instead."""
+    if reply is None and not calls:
+        return None
+    return {
+        "messageId": reply.message_id if reply else None,
+        "createdAt": reply.created_at if reply else None,
+        "calls": calls,
+    }
+
+
+def _reply_events(calls: list[ModelCall], reply: TextMessage | None) -> list[dict[str, Any]]:
+    """Each reply call, then the reply; after the planner, so appended in order."""
+    events = [_event(c.started_at, "reply_call", modelCallId=c.model_call_id) for c in calls]
+    if reply is not None:
+        events.append(_event(reply.created_at, "reply", messageId=reply.message_id))
+    return events
 
 
 def _duration_ms(call: ModelCall) -> int | None:

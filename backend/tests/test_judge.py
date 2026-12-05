@@ -22,9 +22,8 @@ from tests.test_research_eval import _bundle
 
 MODELS = load_models_config(REPO_ROOT / "config" / "models.yaml")
 USAGE = Usage(input_tokens=1_000, output_tokens=100)
-# The judge's Bedrock fallback alone: Gemini's free tier costs nothing, so tests of judge spend
-# grade on a priced model.
-PRICED_JUDGE = ModelRoute("deepseek.v3.2")
+# The judge's cheaper Gemini model alone, so tests of judge spend have one known price.
+PRICED_JUDGE = ModelRoute("gemini-3.5-flash-lite")
 
 
 def claims_answer(*verdicts: str, as_string: bool = False) -> ModelResponse:
@@ -168,19 +167,17 @@ def test_judged_grade_maps_weights_human_fields_win_and_errors_make_it_incomplet
 
 def test_the_judge_and_research_routes_are_valid_and_the_core_suite_is_well_formed() -> None:
     route = judge_route(MODELS)
-    assert (route.primary, route.fallbacks) == ("gemini-3.5-flash", ("gemini-3.5-flash-lite",))
+    assert (route.primary, route.fallbacks) == ("gemini-4-hydrogen", ("gemini-3.8-flash",))
     assert MODELS.prices["gemini-3.5-flash"]["inputPerMTok"] == 1.50  # the paid tier
     assert MODELS.stages["judge"].max_tokens == 2000
     for model in (route.primary, *route.fallbacks):
         assert model in MODELS.prices
-    # F17: every research stage is on Gemini too, so the judge shares its models (the eval CLI
-    # warns); on the Bedrock profile it shares none. A geo profile id is the same model.
+    # Every research stage is on Gemini too, so the judge shares its models (the eval CLI
+    # warns); only the models a research stage actually routes to are shared.
     routes = stage_routes(MODELS, Settings(_env_file=None))
-    assert shared_with_research(route, routes) == {"gemini-3.5-flash", "gemini-3.5-flash-lite"}
-    bedrock = {Stage.EXECUTE: ModelRoute("openai.gpt-oss-120b-1:0")}
-    assert shared_with_research(route, bedrock) == set()
-    clash = ModelRoute("global.openai.gpt-oss-120b-1:0", ("deepseek.v3.2",))
-    assert shared_with_research(clash, bedrock) == {"global.openai.gpt-oss-120b-1:0"}
+    assert shared_with_research(route, routes) == {"gemini-4-hydrogen", "gemini-3.8-flash"}
+    flash_only = {Stage.EXECUTE: ModelRoute("gemini-3.8-flash")}
+    assert shared_with_research(route, flash_only) == {"gemini-3.8-flash"}
 
     cases = load_suite(REPO_ROOT / "evals" / "cases" / "core-suite.yaml")
     ids = [case.id for case in cases]
@@ -194,9 +191,9 @@ def test_the_judge_and_research_routes_are_valid_and_the_core_suite_is_well_form
     # The judge session records each call's cost at the judge model's price.
     session = judge_session(judge(claims_answer("supported")), MODELS, route=PRICED_JUDGE)
     judge_claims([_evidence(1)], model=session.client)
-    assert session.spent_usd() == pytest.approx(1_000 * 0.64e-6 + 100 * 1.91e-6)
+    assert session.spent_usd() == pytest.approx(1_000 * 0.30e-6 + 100 * 2.50e-6)
     [call] = session.calls.list_by_request(session.session_id)
-    assert call.model == "bedrock/deepseek.v3.2" and call.stage == Stage.JUDGE
+    assert call.model == "gemini/gemini-3.5-flash-lite" and call.stage == Stage.JUDGE
 
 
 def test_the_judge_estimate_counts_thinking_at_the_output_price():

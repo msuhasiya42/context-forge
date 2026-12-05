@@ -18,7 +18,7 @@ Deliver a concise executive summary, sections covering every requested subject, 
 
 > Research how leading teams reduced the cost of LLM applications, agents and retrieval systems during 2024–2026, as of November 7, 2026. Investigate Uber, Manus, Cursor, Intercom and Anthropic; add other companies only when the evidence is strong. For each, explain the workload, architecture, optimization, measured result, baseline, date and trade-offs. Separate production expenditure from token savings, throughput, retrieval quality and vendor pricing. Compare prompt caching, context editing, tool-result filtering, model routing, specialization, plan reuse and parallel agents. Identify contradictory or insufficient evidence. Give a practical implementation sequence for a small web research product, with a transparent illustrative cost calculation and source citations.
 
-Reference: [researched report](../../docs/research/ai-cost-engineering-report-2026-11-07.md), [Box comparison](../../docs/evals/ai-cost-box-comparison-2026-11-07.md), [adjudicated facts](../fixtures/web-research-001-reference.json).
+Reference: [researched report](../../../docs/evals/reference/ai-cost-engineering-report-2026-11-07.md), Box comparison, [adjudicated facts](../fixtures/web-research-001-reference.json).
 
 Must preserve numeric denominators, identify publisher-reported results, and reject the false equivalences in the reference fixture. Full coverage matters more than copying the reference's wording. Do not supply the Box report or reference answer to the agent as input during a fair run.
 
@@ -62,7 +62,7 @@ Grade on clear metric definitions, labeled synthetic examples, judge limitations
 
 > Compare Pune and Hyderabad for relocating a fictional eight-person SaaS team from Bengaluru in Q1 2027, using evidence available as of the run date. Research office costs, role-specific compensation, commute and transport, talent access and state startup incentives. Check recent incentive changes against official eligibility and effective dates. Estimate the annual cost difference with explicit staffing, office and benefit assumptions; keep one-time relocation and recurring expenses separate. Use ranges when the evidence does not support a point estimate. Provide a recommendation, sensitivity analysis and due-diligence questions, without pretending city-wide averages are quotes for our exact team.
 
-Grade on matched units/time windows, reproducible arithmetic, incentive eligibility, source conflicts and sensitivity analysis. Existing seed: [complex-001](../../docs/evals/queries/complex-001.md).
+Grade on matched units/time windows, reproducible arithmetic, incentive eligibility, source conflicts and sensitivity analysis. Existing seed: [complex-001](../../../docs/evals/queries/complex-001.md).
 
 ## web-research-009 — Battery storage and renewable integration in India
 

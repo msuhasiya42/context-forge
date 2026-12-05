@@ -16,6 +16,8 @@ class ToolContext(Entity):
     request_message_id: str
     task_id: str
     tool_call_id: str
+    # The task's deadline as a time.monotonic() value: a tool never waits to retry past it.
+    deadline: float | None = None
 
 
 class ToolResult(Entity):

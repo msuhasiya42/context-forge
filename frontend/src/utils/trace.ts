@@ -59,21 +59,29 @@ const EVENT_LABELS: Record<TraceEventKind, string> = {
   task_completed: 'Task done',
   task_failed: 'Task ended',
   report: 'Report',
+  reply_call: 'Reply call',
+  reply: 'Reply',
 };
 
 /** Indexes of a trace by id, shared by the tree and the list builders. */
 function indexTrace(trace: RequestTrace) {
   const tasks = new Map(trace.tasks.map((task, index) => [task.taskId, { task, index }]));
   const calls = new Map<string, TraceModelCall>();
-  for (const call of [...trace.plan.calls, ...trace.tasks.flatMap((task) => task.calls)])
+  const replyCalls = trace.reply?.calls ?? [];
+  for (const call of [
+    ...trace.plan.calls,
+    ...replyCalls,
+    ...trace.tasks.flatMap((task) => task.calls),
+  ])
     calls.set(call.modelCallId, call);
+  const replyNumbers = new Map(replyCalls.map((call, i) => [call.modelCallId, i + 1]));
   const plannerNumbers = new Map(trace.plan.calls.map((call, i) => [call.modelCallId, i + 1]));
   const messages = new Map(trace.plan.clarifications.map((m) => [m.messageId, m]));
   const taskLabel = (taskId: string | undefined) => {
     const entry = taskId === undefined ? undefined : tasks.get(taskId);
     return entry ? `Task ${entry.index + 1}` : 'Task';
   };
-  return { tasks, calls, plannerNumbers, messages, taskLabel };
+  return { tasks, calls, plannerNumbers, replyNumbers, messages, taskLabel };
 }
 
 /**
@@ -110,6 +118,16 @@ function planSteps(trace: RequestTrace, index: ReturnType<typeof indexTrace>): P
         kind: 'planner_call',
         key: call.modelCallId,
         label: `Planner call ${number}`,
+        call,
+      });
+    }
+    // A message that needed no research is answered right after the plan, by reply calls.
+    if (event.kind === 'reply_call' && call) {
+      const number = index.replyNumbers.get(call.modelCallId) ?? 1;
+      steps.push({
+        kind: 'planner_call',
+        key: call.modelCallId,
+        label: `Reply call ${number}`,
         call,
       });
     }
@@ -182,6 +200,13 @@ function describeEvent(
       return { summary: `${taskLabel} ${describeEnd(task)}` };
     case 'report':
       return { summary: describeReport(trace.report) };
+    case 'reply_call': {
+      const number = call ? index.replyNumbers.get(call.modelCallId) : undefined;
+      const reads = call?.toolCalls.length ? ` · ${plural(call.toolCalls.length, 'read')}` : '';
+      return { summary: `Reply call ${number ?? ''} · ${callFacts(call)}${reads}`, call };
+    }
+    case 'reply':
+      return { summary: 'Replied from the chat’s saved work, without research' };
   }
 }
 

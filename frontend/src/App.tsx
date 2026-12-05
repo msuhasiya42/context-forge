@@ -69,7 +69,7 @@ export function App({ client, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS }: AppPr
       >
         <MemoryPanel client={client} />
         <RequestControls client={client} request={latestRequest} onUpdate={messages.upsert} />
-        <PlanTasks brief={latestRequest?.brief} tasks={messages.planTasks} />
+        <PlanTasks researchBrief={latestRequest?.researchBrief} tasks={messages.planTasks} />
         {messages.activity && <p role="status">{messages.activity}</p>}
         <PaneContent
           client={client}

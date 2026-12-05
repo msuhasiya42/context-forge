@@ -4,6 +4,7 @@ plus the DynamoDB, S3 and SQS details the memory backend has no equivalent for."
 
 import json
 import logging
+from datetime import UTC, datetime
 from decimal import Decimal
 from hashlib import sha256
 from io import BytesIO
@@ -17,6 +18,7 @@ from botocore.stub import ANY, Stubber
 from contextforge.core.entities import Entity
 from contextforge.core.entities.artifact import Artifact
 from contextforge.core.entities.chat import Chat
+from contextforge.core.entities.integration import IntegrationConnection, IntegrationTool
 from contextforge.core.entities.message import (
     ClarificationMessage,
     ClarificationResponseMessage,
@@ -33,6 +35,8 @@ from contextforge.infra.aws import (
     DynamoArtifacts,
     DynamoCalls,
     DynamoChats,
+    DynamoIntegrationConnections,
+    DynamoIntegrationTools,
     DynamoMessages,
     DynamoStore,
     DynamoTasks,
@@ -174,17 +178,20 @@ def test_the_brief_is_set_alone_on_an_existing_request(db, store) -> None:
     params = {
         "TableName": TABLE,
         "Key": key("CHAT#c1", "MSG#m1"),
-        "UpdateExpression": "SET #brief = :brief",
+        "UpdateExpression": "SET #researchBrief = :researchBrief",
         "ConditionExpression": "attribute_exists(PK) AND #kind = :kind",
-        "ExpressionAttributeNames": {"#brief": "brief", "#kind": "kind"},
-        "ExpressionAttributeValues": {":brief": {"S": "Two parts."}, ":kind": {"S": "request"}},
+        "ExpressionAttributeNames": {"#researchBrief": "researchBrief", "#kind": "kind"},
+        "ExpressionAttributeValues": {
+            ":researchBrief": {"S": "Two parts."},
+            ":kind": {"S": "request"},
+        },
     }
     with Stubber(db) as stub:
         stub.add_response("update_item", {}, params)
         stub.add_client_error("update_item", CONDITION_FAILED, expected_params=params)
-        DynamoMessages(store).set_request_brief("c1", "m1", "Two parts.")
+        DynamoMessages(store).set_request_research_brief("c1", "m1", "Two parts.")
         with pytest.raises(LookupError):
-            DynamoMessages(store).set_request_brief("c1", "m1", "Two parts.")
+            DynamoMessages(store).set_request_research_brief("c1", "m1", "Two parts.")
         stub.assert_no_pending_responses()
 
 
@@ -495,6 +502,92 @@ def test_plan_is_saved_in_one_dynamodb_transaction(db, store) -> None:
     with Stubber(db) as stub:
         stub.add_response("transact_write_items", {}, expected)
         DynamoTasks(store).save_all(tasks)
+        stub.assert_no_pending_responses()
+
+
+def _connection(user_id: str) -> IntegrationConnection:
+    return IntegrationConnection.model_validate(
+        {
+            "userId": user_id,
+            "integrationId": "gdrive",
+            "accountLabel": f"{user_id}@example.com",
+            "grantedScopes": ["https://www.googleapis.com/auth/drive.readonly"],
+            "status": "ACTIVE",
+            "encryptedTokens": "v1.ciphertext-only",
+            "connectedAt": "2026-12-05T03:00:00Z",
+            "updatedAt": "2026-12-05T03:00:00Z",
+        }
+    )
+
+
+def test_a_connection_lives_under_its_users_partition_and_is_deleted_by_key(db, store) -> None:
+    alice = _connection("alice")
+    connections = DynamoIntegrationConnections(store)
+    stored = item(store, "USER#alice", "CONN#gdrive", alice)
+    lookup = {"TableName": TABLE, "Key": key("USER#alice", "CONN#gdrive"), "ConsistentRead": True}
+    with Stubber(db) as stub:
+        stub.add_response("put_item", {}, {"TableName": TABLE, "Item": stored})
+        stub.add_response("get_item", {"Item": stored}, lookup)
+        stub.add_response(
+            "get_item",
+            {},
+            {"TableName": TABLE, "Key": key("USER#bob", "CONN#gdrive"), "ConsistentRead": True},
+        )
+        stub.add_response(
+            "delete_item", {}, {"TableName": TABLE, "Key": key("USER#alice", "CONN#gdrive")}
+        )
+        stub.add_response("get_item", {}, lookup)
+        connections.save(alice)
+        assert connections.get("alice", "gdrive") == alice
+        assert connections.get("bob", "gdrive") is None  # bob's partition holds nothing
+        connections.delete("alice", "gdrive")
+        assert connections.get("alice", "gdrive") is None
+        stub.assert_no_pending_responses()
+    # Only the connector's ciphertext is written; DynamoDB never sees a token.
+    assert stored["encryptedTokens"] == {"S": "v1.ciphertext-only"}
+
+
+def test_a_tool_sync_replaces_the_apps_shared_list_in_one_item(db, store) -> None:
+    synced = datetime(2026, 12, 5, 3, 0, tzinfo=UTC)
+    search = IntegrationTool.model_validate(
+        {
+            "integrationId": "gdrive",
+            "name": "search_files",
+            "description": "Search the user's files.",
+            "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
+            "permission": "READ",
+            "syncedAt": synced.isoformat(),
+        }
+    )
+    tools = DynamoIntegrationTools(store)
+    full = store.item(
+        "INTEGRATION#gdrive",
+        "TOOLS",
+        {
+            "integrationId": "gdrive",
+            "syncedAt": synced.isoformat(),
+            "tools": [search.model_dump(mode="json", by_alias=True)],
+        },
+    )
+    empty = store.item(
+        "INTEGRATION#gdrive",
+        "TOOLS",
+        {"integrationId": "gdrive", "syncedAt": synced.isoformat(), "tools": []},
+    )
+    lookup = {"TableName": TABLE, "Key": key("INTEGRATION#gdrive", "TOOLS"), "ConsistentRead": True}
+    with Stubber(db) as stub:
+        stub.add_response("get_item", {}, lookup)
+        stub.add_response("put_item", {}, {"TableName": TABLE, "Item": full})
+        stub.add_response("get_item", {"Item": full}, lookup)
+        stub.add_response("get_item", {"Item": full}, lookup)
+        stub.add_response("put_item", {}, {"TableName": TABLE, "Item": empty})
+        stub.add_response("get_item", {"Item": empty}, lookup)
+        assert tools.synced_at("gdrive") is None  # never synced
+        tools.replace("gdrive", [search], synced)
+        assert tools.list_for("gdrive") == [search]
+        assert tools.synced_at("gdrive") == synced
+        tools.replace("gdrive", [], synced)  # a successful empty sync is kept, not skipped
+        assert tools.list_for("gdrive") == []
         stub.assert_no_pending_responses()
 
 

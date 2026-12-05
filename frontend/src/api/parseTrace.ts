@@ -133,6 +133,7 @@ export function parseRequestTrace(value: unknown): RequestTrace {
   const usage = asRecord(request.usage);
   const plan = asRecord(record.plan);
   const report = isAbsent(record.report) ? null : asRecord(record.report);
+  const reply = isAbsent(record.reply) ? null : asRecord(record.reply);
   return {
     request: {
       messageId: readString(request, 'messageId'),
@@ -157,6 +158,10 @@ export function parseRequestTrace(value: unknown): RequestTrace {
       createdAt: readString(report, 'createdAt'),
       claims: readNumber(report, 'claims'),
       uncertainties: readNumber(report, 'uncertainties'),
+    },
+    reply: reply && {
+      messageId: readNullableString(reply, 'messageId'),
+      calls: readArray(reply, 'calls').map(parseModelCall),
     },
     events: readArray(record, 'events')
       .map(parseEvent)

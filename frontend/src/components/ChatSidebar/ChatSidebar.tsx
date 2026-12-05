@@ -65,6 +65,11 @@ export function ChatSidebar(props: ChatSidebarProps) {
           />
         )}
       </AsyncContent>
+      <footer className={styles.footer}>
+        <a className={controls.button} href="/integrations">
+          Integrations
+        </a>
+      </footer>
       {deletion.pending && (
         <ConfirmDialog
           title="Delete chat?"

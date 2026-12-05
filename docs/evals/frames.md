@@ -19,11 +19,11 @@ stage in `config/models.yaml`, which shares no model with any research stage).
 For each run the judge:
 
 1. extracts the shortest answer the report states, and the report claims it rests on
-   (`prompts/judge_frames_extract.1.md`); a report that gives no answer, or lists candidates
+   (`prompts/judge/judge_frames_extract.1.md`); a report that gives no answer, or lists candidates
    without choosing, has none;
 2. grades that answer against the gold one as `correct`, `incorrect` or `no_answer`, by meaning
    rather than wording (equivalent numbers, names, dates and units), following the paper's
-   autorater (`prompts/judge_frames.1.md`);
+   autorater (`prompts/judge/judge_frames.1.md`);
 3. for a correct answer, checks the claims behind it against their cited page snapshots with the
    F13 claim judge. The answer is **supported** when at least one of them is `supported`.
 

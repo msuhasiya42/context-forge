@@ -16,6 +16,7 @@ from contextforge.core.context.tokens import estimate_tokens
 from contextforge.core.entities.message import Message, ReportMessage, RequestMessage
 from contextforge.core.llm.base import ToolSpec
 from contextforge.core.state import Fact, OpenQuestion
+from contextforge.core.values import EvidenceRef
 
 
 @dataclass(frozen=True)
@@ -193,12 +194,20 @@ def _open_question_line(question: OpenQuestion) -> str:
 
 
 def _prior(message: Message) -> list[str]:
-    """A report contributes its claims, which outlive its transcript; other kinds their text.
-    Claims may quote pages, so they and the texts beside them render as untrusted text."""
+    """A report contributes its summary and claims, which outlive its transcript; other kinds
+    their text. Each claim names the saved files (artifact ids) its evidence is in, and a long
+    report names the file holding its full text, so a follow-up can read them back with
+    read_artifact instead of searching again. Claims may quote pages, so they and the texts
+    beside them render as untrusted text."""
     if isinstance(message, ReportMessage):
+        full_text = [ref.artifact_id for ref in message.report.deliverables]
         return [
-            "report:",
-            *(f"- {_untrusted(claim.text)}" for claim in message.report.claims),
+            f"report (full text: artifact {full_text[0]}):" if full_text else "report:",
+            f"Summary: {_untrusted(message.content)}",
+            *(
+                f"- {_untrusted(claim.text)}{_saved_in(claim.evidence_refs)}"
+                for claim in message.report.claims
+            ),
             *(
                 f"Prior assessment ({c.confidence} confidence): {_untrusted(c.text)}"
                 for c in message.report.conclusions
@@ -210,6 +219,12 @@ def _prior(message: Message) -> list[str]:
             ),
         ]
     return [f"{message.kind.value}: {_untrusted(message.content)}"]
+
+
+def _saved_in(refs: list[EvidenceRef]) -> str:
+    """`` [artifacts: A, B]``: the saved files a claim's evidence is in, each once."""
+    ids = list(dict.fromkeys(ref.artifact_id for ref in refs))
+    return f" [artifacts: {', '.join(ids)}]" if ids else ""
 
 
 def _tool_text(tool: ToolSpec) -> str:

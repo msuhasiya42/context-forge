@@ -30,3 +30,6 @@ frontend/dist/
 # Editor swap files
 *.swp
 *.swo
+
+# TypeScript incremental build cache
+*.tsbuildinfo

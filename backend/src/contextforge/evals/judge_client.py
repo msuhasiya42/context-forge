@@ -10,7 +10,6 @@ import math
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from functools import cache
 from pathlib import Path
 
 from contextforge.core.entities.model_call import Stage
@@ -20,7 +19,6 @@ from contextforge.core.llm.recording import RecordingModelClient, cost_usd
 from contextforge.core.llm.transcript import TranscriptWriter
 from contextforge.core.repositories.memory import InMemoryModelCalls
 from contextforge.core.values import Usage
-from contextforge.infra.gemini import is_gemini_model
 from contextforge.worker.calls import BudgetedModel
 from contextforge.worker.routing import ModelCooldown, RoutedModel
 
@@ -93,22 +91,10 @@ def judge_route(models: ModelsConfig) -> ModelRoute:
 
 
 def usable_route(route: ModelRoute, *, gemini_key_set: bool) -> ModelRoute:
-    """``route`` without its Gemini models when no Gemini key is set, so the judge grades with
-    its Bedrock fallback. ``ValueError`` when no model is left."""
-    if gemini_key_set:
-        return route
-    models = [model for model in (route.primary, *route.fallbacks) if not is_gemini_model(model)]
-    if not models:
-        raise ValueError("Every judge model is a Gemini model; set CONTEXTFORGE_GEMINI_API_KEY.")
-    if len(models) < len(route.fallbacks) + 1:
-        _warn_gemini_skipped()
-    return ModelRoute(models[0], tuple(models[1:]))
-
-
-@cache
-def _warn_gemini_skipped() -> None:
-    """Logged once per process, however many judge sessions are built."""
-    logger.warning("CONTEXTFORGE_GEMINI_API_KEY is not set; the judge skips its Gemini models.")
+    """``route``, the judge's Gemini models; ``ValueError`` without a Gemini key."""
+    if not gemini_key_set:
+        raise ValueError("The judge runs on Gemini; set CONTEXTFORGE_GEMINI_API_KEY.")
+    return route
 
 
 def base_model(model_id: str) -> str:
@@ -137,9 +123,9 @@ def judge_session(
     retries: int = 1,
     reserve_usd: float = 0.10,
     transcripts: TranscriptWriter | None = None,
-    provider: str | Callable[[str], str] = "bedrock",
+    provider: str | Callable[[str], str] = "gemini",
 ) -> JudgeSession:
-    """A session over ``provider_client`` (Bedrock, or a scripted model in tests) on the judge
+    """A session over ``provider_client`` (Gemini, or a scripted model in tests) on the judge
     stage's route, or on ``route`` when one is given (calibration compares models)."""
     route = route or judge_route(models)
     calls = InMemoryModelCalls()

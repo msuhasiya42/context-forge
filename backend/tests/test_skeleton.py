@@ -12,9 +12,20 @@ def test_package_imports() -> None:
     import contextforge  # noqa: F401
 
 
-def test_prompt_files_exist_and_are_nonempty() -> None:
-    for name in ["agent-memory.md", "plan.1.md", "execute.1.md", "compress.1.md"]:
-        assert Path("prompts", name).read_text().strip()
+def test_every_prompt_is_in_its_stage_folder_and_loads_by_its_id() -> None:
+    from contextforge.core.context.prompts import (
+        _STAGE_PROMPTS,
+        PROMPTS_DIR,
+        load_prompt,
+        prompt_path,
+    )
+
+    files = sorted(PROMPTS_DIR.rglob("*.md"))
+    assert not [f for f in files if f.parent == PROMPTS_DIR]  # nothing loose at the top
+    for file in files:
+        assert prompt_path(file.stem) == file  # e.g. lead_review.2 -> prompts/lead/
+    for name in ["agent-memory", *_STAGE_PROMPTS.values()]:
+        assert load_prompt(name)
 
 
 def test_budgets_yaml_has_spec_values() -> None:
@@ -50,7 +61,7 @@ def test_models_yaml_covers_every_stage() -> None:
 
 def test_models_yaml_has_price_version() -> None:
     m = yaml.safe_load(Path("config/models.yaml").read_text())
-    assert m["priceVersion"] == "2026-11-07"
+    assert m["priceVersion"] == "2026-12-05"
 
 
 @pytest.mark.parametrize("key", ["research_rounds", "tasks_per_round", "tasks_per_request"])

@@ -15,6 +15,7 @@
   padding: var(--space-3) var(--space-4);
   border: var(--border);
   border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
   overflow-wrap: anywhere;
 }
 
@@ -26,7 +27,14 @@
 
 .fromAgent {
   align-self: flex-start;
+  max-width: min(92%, var(--answer-max-width));
+  padding: var(--space-4) var(--space-5);
+  border-top-left-radius: var(--radius-sm);
   background: var(--color-agent-bubble);
+}
+
+.fromUser {
+  border-top-right-radius: var(--radius-sm);
 }
 
 .meta {
@@ -34,7 +42,7 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: var(--space-2);
-  margin: 0 0 var(--space-1);
+  margin: 0 0 var(--space-2);
   color: var(--color-text-muted);
   font-size: var(--font-size-sm);
 }

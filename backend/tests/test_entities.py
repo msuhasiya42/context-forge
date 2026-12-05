@@ -25,7 +25,7 @@ def test_request_message_round_trips_camel_case() -> None:
     m = MessageAdapter.validate_python(raw)
     assert isinstance(m, RequestMessage)
     assert m.web_tool_calls == 0  # Older request records still load.
-    assert m.model_dump(by_alias=True) == {**raw, "webToolCalls": 0, "brief": None}
+    assert m.model_dump(by_alias=True) == {**raw, "webToolCalls": 0, "researchBrief": None}
 
 
 def test_message_without_kind_is_rejected() -> None:
@@ -125,3 +125,22 @@ def test_a_task_record_from_before_researcher_specs_still_loads() -> None:
         "",
     )
     assert task.round == 1 and task.searches == [] and wire(task)["round"] == 1
+
+
+def test_a_request_saved_before_the_rename_reads_its_brief_as_the_research_brief():
+    """Records written before 5 Dec 2026 (DynamoDB items, API payloads) name it ``brief``."""
+    old = {
+        "kind": "request",
+        "messageId": "m1",
+        "chatId": "c1",
+        "userId": "u1",
+        "sender": "user",
+        "content": "Compare gold and silver",
+        "status": "COMPLETED",
+        "createdAt": "t",
+        "updatedAt": "t",
+        "brief": "Two subjects, one window.",
+    }
+    message = RequestMessage.model_validate(old)
+    assert message.research_brief == "Two subjects, one window."
+    assert "brief" not in message.model_dump(by_alias=True)

@@ -1,6 +1,7 @@
 """Tool Result Processor (spec 8.3): cap the rows a model sees, offload the rest to an Artifact."""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import islice
 from typing import Any
@@ -9,6 +10,11 @@ from contextforge.core.entities.artifact import Artifact, ArtifactKind, Artifact
 from contextforge.core.ids import derived_id, now_iso
 from contextforge.core.repositories.base import ArtifactRepository
 from contextforge.core.storage import BlobStore, raw_result_key
+from contextforge.core.tools.base import ToolContext
+from contextforge.core.values import LocatorKind
+
+TEXT_SNAPSHOT_MEDIA_TYPE = "text/plain; charset=utf-8"
+TEXT_SNAPSHOT_SECTION = "result"
 
 
 @dataclass(frozen=True)
@@ -26,9 +32,47 @@ class ProcessedRows:
     text: str
 
 
+def is_research_locator(kind: str, value: str) -> bool:
+    """Public pages use URLs, while private text snapshots cite the saved result section."""
+    return kind == LocatorKind.URL or (
+        kind == LocatorKind.SECTION and value == TEXT_SNAPSHOT_SECTION
+    )
+
+
 def raw_result_id(task_id: str, tool_call_id: str) -> str:
     """The raw_result Artifact id for one tool call, so a replayed call overwrites its Artifact."""
     return derived_id(f"{task_id}:{tool_call_id}")
+
+
+def save_snapshot(
+    artifacts: ArtifactRepository,
+    blobs: BlobStore,
+    tool_context: ToolContext,
+    artifact_id: str,
+    name: str,
+    media_type: str,
+    data: bytes,
+    *,
+    key: Callable[[str, str], str] = raw_result_key,
+) -> None:
+    """Save ``data`` as a private raw_result Artifact of the calling user's chat; a replayed
+    call overwrites its own Artifact, as the result processor does. ``key`` builds the blob key
+    from the chat and artifact ids, and so picks the prefix and with it the retention."""
+    artifacts.save(
+        Artifact(
+            artifact_id=artifact_id,
+            user_id=tool_context.user_id,
+            chat_id=tool_context.chat_id,
+            kind=ArtifactKind.RAW_RESULT,
+            name=name,
+            media_type=media_type,
+            size_bytes=len(data),
+            storage_ref=blobs.put(key(tool_context.chat_id, artifact_id), data),
+            status=ArtifactStatus.AVAILABLE,
+            index_status=IndexStatus.NOT_INDEXED,
+            created_at=now_iso(),
+        )
+    )
 
 
 def process_rows(

@@ -30,6 +30,7 @@ from contextforge.core.state import RequestState
 from contextforge.core.storage import MemoryBlobStore, dataset_key
 from contextforge.worker import request_state
 from contextforge.worker.dependencies import WorkerDependencies
+from contextforge.worker.tools.read_artifact import ReadArtifactTool
 from contextforge.worker.tools.sql_query import SqlQueryTool
 from contextforge.worker.workflow import build_research_workflow
 
@@ -64,7 +65,10 @@ def make_deps(
             tasks_in_flight=tasks_in_flight,
             research_rounds=research_rounds,
         ),
-        tools={"sql_query": SqlQueryTool(repositories.artifacts, blobs)},
+        tools={
+            "sql_query": SqlQueryTool(repositories.artifacts, blobs),
+            "read_artifact": ReadArtifactTool(repositories.artifacts, blobs, 12000),
+        },
         queue=InProcessQueue(),
         price_version=models.price_version,
         routes={Stage(name): stage.route for name, stage in models.stages.items()},

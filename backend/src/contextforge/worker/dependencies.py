@@ -23,6 +23,7 @@ from contextforge.core.llm.recording import PriceTable, RecordingModelClient
 from contextforge.core.llm.transcript import TranscriptWriter
 from contextforge.core.queue import Queue
 from contextforge.core.repositories.memory import Repositories
+from contextforge.core.services.integrations import IntegrationService
 from contextforge.core.settings import Settings
 from contextforge.core.storage import BlobStore
 from contextforge.core.tools.base import Tool
@@ -50,11 +51,12 @@ class WorkerDependencies:
     # config/models.yaml prices; each ModelCall's cost is computed from its usage with them.
     prices: PriceTable = field(default_factory=dict)
     # Prefix of ModelCall.model (spec 3.5): a name, or for a client over several providers
-    # (Bedrock and Gemini, by model id) a function of the model id.
-    model_provider: str | Callable[[str], str] = "bedrock"
+    # a function of the model id.
+    model_provider: str | Callable[[str], str] = "gemini"
     # Caps the tasks executing at once across the worker at ``budgets.tasks_in_flight``.
     semaphore: threading.BoundedSemaphore = field(init=False)
     settings: Settings | None = None
+    integrations: IntegrationService | None = None
     budget_lock: threading.RLock = field(default_factory=threading.RLock)
     # The reservations of each request's model calls in flight (``BudgetedModel``).
     pending_calls: dict[str, list[float]] = field(default_factory=dict)
@@ -201,5 +203,8 @@ def secret_values(settings: Settings) -> list[str]:
         settings.langsmith_api_key,
         settings.dev_token,
         settings.gemini_api_key,
+        settings.token_key,
+        settings.gdrive_client_id,
+        settings.gdrive_client_secret,
     )
-    return [k.get_secret_value() for k in keys if k is not None]
+    return [k.get_secret_value() for k in keys if k is not None and k.get_secret_value()]

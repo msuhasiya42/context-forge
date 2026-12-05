@@ -27,20 +27,14 @@ from contextforge.core.llm.errors import (
     ModelUnreachable,
 )
 from contextforge.core.settings import Settings
-from contextforge.evals import judge_client
 from contextforge.evals.judge import _ClaimJudgements, judge_claims
 from contextforge.evals.judge_client import judge_session, usable_route
 from contextforge.evals.suite_cli import live_judge
 from contextforge.infra.gemini import GeminiModel, RequestPacer, chat_payload
-from contextforge.infra.runtime import (
-    ByProvider,
-    build_worker,
-    model_provider,
-    research_providers,
-)
+from contextforge.infra.runtime import build_worker
 from contextforge.worker.dependencies import secret_values
 from contextforge.worker.runner import RequestRunner
-from tests.helpers import ByModel, make_deps, seed_chat_with_dataset, t1_result
+from tests.helpers import make_deps, seed_chat_with_dataset, t1_result
 from tests.test_judge import MODELS, _evidence
 
 KEY = "test-gemini-key-do-not-leak"
@@ -99,16 +93,15 @@ def test_a_structured_judge_call_round_trips_through_gemini_priced_at_its_row() 
         sent.append(request)
         return verdicts_reply("supported")
 
-    bedrock = ByModel({})  # never called: every judge model answers on Gemini
-    session = judge_session(ByProvider(bedrock, gemini(handle)), MODELS, provider=model_provider)
+    session = judge_session(gemini(handle), MODELS, provider="gemini")
     [verdict] = judge_claims([_evidence(1)], model=session.client)
 
-    assert verdict.verdict == "supported" and bedrock.sent == []
+    assert verdict.verdict == "supported"
     [request] = sent
     assert str(request.url) == f"{BASE_URL}/chat/completions"
     assert request.headers["authorization"] == f"Bearer {KEY}"
     body = json.loads(request.content)
-    assert body["model"] == "gemini-3.5-flash" and body["max_tokens"] == 2000
+    assert body["model"] == "gemini-4-hydrogen" and body["max_tokens"] == 2000
     assert body["tool_choice"] == "required" and body["reasoning_effort"] == "low"
     [tool] = body["tools"]
     assert tool["function"]["name"] == "return_result"
@@ -116,10 +109,10 @@ def test_a_structured_judge_call_round_trips_through_gemini_priced_at_its_row() 
     assert [m["role"] for m in body["messages"]] == ["system", "user"]
 
     [call] = session.calls.list_by_request(session.session_id)
-    assert call.model == "gemini/gemini-3.5-flash"
+    assert call.model == "gemini/gemini-4-hydrogen"
     assert call.usage is not None and call.usage.input_tokens == 900
-    # gemini-3.5-flash, paid tier: $1.50 in / $9.00 out per million tokens.
-    cost = 900 * 1.50e-6 + 80 * 9.00e-6
+    # gemini-4-hydrogen, paid tier: $1.50 in / $7.50 out per million tokens.
+    cost = 900 * 1.50e-6 + 80 * 7.50e-6
     assert call.estimated_cost_usd == pytest.approx(cost)
     assert session.spent_usd() == pytest.approx(cost)
 
@@ -132,39 +125,34 @@ def test_a_throttled_gemini_falls_back_paced_and_no_key_skips_gemini(
     def handle(request: httpx.Request) -> httpx.Response:
         model = json.loads(request.content)["model"]
         models_sent.append(model)
-        if model == "gemini-3.5-flash":
+        if model == "gemini-4-hydrogen":
             return httpx.Response(429, json={"error": {"message": "Resource exhausted."}})
         return verdicts_reply("partial", "supported")
 
     clock = FakeClock()
-    session = judge_session(
-        ByProvider(ByModel({}), gemini(handle, clock)), MODELS, retries=0, provider=model_provider
-    )
+    session = judge_session(gemini(handle, clock), MODELS, retries=0, provider="gemini")
     verdicts = judge_claims([_evidence(1), _evidence(2)], model=session.client)
-    # The second batch call starts on the lite model: flash is cooling down after its 429.
+    # The second batch call starts on the fallback: hydrogen is cooling down after its 429.
     judge_claims([_evidence(3), _evidence(4)], model=session.client)
 
     assert [v.verdict for v in verdicts] == ["partial", "supported"]
-    assert models_sent == ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]
+    assert models_sent == ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.8-flash"]
     # Three calls with no time passing between them: each after the first waits its slot.
     assert clock.sleeps == [4.5, 4.5]
     calls = session.calls.list_by_request(session.session_id)
     assert [c.model for c in calls] == [
-        "gemini/gemini-3.5-flash",
-        "gemini/gemini-3.5-flash-lite",
-        "gemini/gemini-3.5-flash-lite",
+        "gemini/gemini-4-hydrogen",
+        "gemini/gemini-3.8-flash",
+        "gemini/gemini-3.8-flash",
     ]
     assert calls[0].failure_reason is not None and "429" in calls[0].failure_reason
 
-    # Without a key a judge route grades with its Bedrock models, and says so once; the
-    # all-Gemini judge (F17) has none, so the eval CLI refuses to start.
+    # Without a key the judge cannot run (it is Gemini only), so the eval CLI refuses to start.
     monkeypatch.delenv("CONTEXTFORGE_GEMINI_API_KEY", raising=False)
-    judge_client._warn_gemini_skipped.cache_clear()
-    caplog.set_level(logging.WARNING, logger="contextforge.evals.judge_client")
-    mixed = ModelRoute("gemini-3.5-flash", ("gemini-3.5-flash-lite", "deepseek.v3.2"))
-    assert usable_route(mixed, gemini_key_set=True) == mixed
-    assert usable_route(mixed, gemini_key_set=False) == ModelRoute("deepseek.v3.2")
-    assert caplog.text.count("skips its Gemini models") == 1
+    route = ModelRoute("gemini-3.5-flash", ("gemini-3.5-flash-lite",))
+    assert usable_route(route, gemini_key_set=True) == route
+    with pytest.raises(ValueError, match="CONTEXTFORGE_GEMINI_API_KEY"):
+        usable_route(route, gemini_key_set=False)
     no_key = Settings(_env_file=None, record_transcripts=False)
     with pytest.raises(SystemExit, match="CONTEXTFORGE_GEMINI_API_KEY"):
         live_judge(no_key, tmp_path)
@@ -267,7 +255,7 @@ def test_a_research_run_plans_and_runs_its_tool_loop_on_gemini() -> None:
         return httpx.Response(400, json={"error": {"message": "Not scripted."}})
 
     worker_dependencies = make_deps(gemini(handle), tasks_in_flight=1)
-    worker_dependencies.model_provider = model_provider
+    worker_dependencies.model_provider = "gemini"
     request = seed_chat_with_dataset(
         worker_dependencies, chat_id="c1", user_id="u1", dataset_id="a2"
     )
@@ -275,7 +263,7 @@ def test_a_research_run_plans_and_runs_its_tool_loop_on_gemini() -> None:
     RequestRunner(worker_dependencies, saver).start("c1", request.message_id)
 
     plan_429, plan, first_turn, second_turn = sent[:4]
-    assert [plan_429["model"], plan["model"]] == ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
+    assert [plan_429["model"], plan["model"]] == ["gemini-4-hydrogen", "gemini-3.8-flash"]
     assert plan["tool_choice"] == "required"
     assert "tool_choice" not in first_turn  # tools of its own: the model chooses
     assistant = next(m for m in second_turn["messages"] if m.get("tool_calls"))
@@ -288,7 +276,7 @@ def test_a_research_run_plans_and_runs_its_tool_loop_on_gemini() -> None:
     calls = worker_dependencies.repositories.model_calls.list_by_request(request.message_id)
     executed = [c for c in calls if c.stage == Stage.EXECUTE]
     assert [c.stop_reason for c in executed][:2] == ["tool_use", "end_turn"]
-    assert all(c.model.startswith("gemini/gemini-3.5-flash") for c in calls)
+    assert all(c.model.startswith("gemini/gemini-") for c in calls)
     assert all(c.usage is not None and c.usage.input_tokens == 500 for c in executed)
     [task] = worker_dependencies.repositories.tasks.list_by_request(request.message_id)
     assert task.status.value == "COMPLETED"
@@ -322,7 +310,7 @@ def test_the_worker_needs_the_gemini_key_at_startup_and_health_names_the_provide
     common: dict[str, Any] = {
         "_env_file": None,
         "aws_profile": None,
-        "model_backend": "bedrock",
+        "model_backend": "gemini",
         "run_worker": False,
         "checkpoint_path": tmp_path / "checkpoints.sqlite",
     }
@@ -331,8 +319,7 @@ def test_the_worker_needs_the_gemini_key_at_startup_and_health_names_the_provide
 
     keyed = Settings(**common, gemini_api_key=SecretStr(KEY))
     worker_dependencies = build_worker(keyed)
-    assert isinstance(worker_dependencies.model, ByProvider)
-    assert research_providers(worker_dependencies.routes) == {"gemini"}
+    assert isinstance(worker_dependencies.model, GeminiModel)
     health = TestClient(create_app(keyed, worker_dependencies=worker_dependencies))
     assert health.get("/health").json()["model"] == "gemini"
 

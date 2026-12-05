@@ -40,6 +40,7 @@ from contextforge.worker.stages.plan import (
     create_research_plan,
     validate_and_save_tasks,
 )
+from contextforge.worker.stages.reply import write_reply
 from contextforge.worker.stages.report import fail_request, write_report
 from contextforge.worker.stages.review import validate_research_findings
 from contextforge.worker.stages.round_budget import research_reserve
@@ -59,6 +60,7 @@ class _WorkflowStages:
     lead_review: Callable[..., Future[LeadReview]]
     validate_findings: Callable[..., Future[CitationCheckResult]]
     write_report: Callable[..., Future[str]]
+    write_reply: Callable[..., Future[str]]
     fail_request: Callable[..., Future[None]]
 
     @classmethod
@@ -85,6 +87,9 @@ class _WorkflowStages:
             ),
             write_report=_as_task(
                 "report", partial(write_report, worker_dependencies=worker_dependencies)
+            ),
+            write_reply=_as_task(
+                "reply", partial(write_reply, worker_dependencies=worker_dependencies)
             ),
             fail_request=_as_task(
                 "fail_request", partial(fail_request, worker_dependencies=worker_dependencies)
@@ -141,16 +146,20 @@ def _run_research_request(
     workflow_stages: _WorkflowStages,
     worker_dependencies: WorkerDependencies,
 ) -> str:
-    """Plan, run the research rounds, cite and report; the request's final status."""
+    """Plan, run the research rounds, cite and report; the request's final status. A message
+    the planner routes to a reply skips research and is answered in one reply stage."""
     request_state = workflow_stages.load_request_state(
         inputs["chat_id"], inputs["message_id"]
     ).result()
     try:
         with worker_dependencies.tracer.stage(inputs["message_id"], "plan"):
-            request_state = _plan_research_tasks(request_state, workflow_stages)
+            request_state, planned = _plan_research_tasks(request_state, workflow_stages)
     except PlanFailed as failed:
         workflow_stages.fail_request(request_state, failed.reason).result()
         return RequestStatus.FAILED.value
+    if planned["kind"] == "reply":  # no research: answered from the chat's saved work
+        with worker_dependencies.tracer.stage(inputs["message_id"], "reply"):
+            return workflow_stages.write_reply(request_state, planned).result()
     request_state, task_outcomes = _research_rounds(
         request_state, workflow_stages, worker_dependencies
     )
@@ -176,8 +185,9 @@ def _run_research_request(
 
 def _plan_research_tasks(
     request_state: RequestState, workflow_stages: _WorkflowStages
-) -> RequestState:
-    """Plan, interrupting for each question the planner asks, then gate the plan into Tasks.
+) -> tuple[RequestState, PlanResult]:
+    """Plan, interrupting for each question the planner asks, then gate the plan into Tasks;
+    a reply has no tasks to gate.
 
     Each answer joins the constraints, so the next attempt plans with it.
     """
@@ -189,10 +199,12 @@ def _plan_research_tasks(
         attempt += 1
         planned = workflow_stages.create_plan(request_state, attempt).result()
     request_state = _with_plan(request_state, planned)
+    if planned["kind"] == "reply":
+        return request_state, planned
     return {
         **request_state,
         "plan": workflow_stages.validate_and_save_tasks(request_state, planned).result(),
-    }
+    }, planned
 
 
 def _with_answer(
@@ -232,8 +244,8 @@ def _with_plan(request_state: RequestState, planned: PlanResult) -> RequestState
         "period": period,
         "assumptions": [*request_state.get("assumptions", []), *assumed],
         "goal": planned["goal"],
-        # A plan checkpointed before F16 has no brief.
-        "brief": planned.get("brief", ""),
+        # A plan checkpointed before F16 has none; one before 5 Dec 2026 names it "brief".
+        "research_brief": planned.get("research_brief", planned.get("brief", "")),
         "open_questions": [*request_state["open_questions"], *new_questions],
         "next_action": planned["next_action"],
     }
@@ -276,8 +288,9 @@ def _research_rounds(
                     "tasksStarted": len(review["tasks"]),
                 },
             )
-        if review["brief"]:
-            request_state = {**request_state, "brief": review["brief"]}
+        revised = review.get("research_brief", review.get("brief"))
+        if revised:
+            request_state = {**request_state, "research_brief": revised}
         if review["action"] == "complete_task":
             return request_state, list(finished.values())
         research_round += 1

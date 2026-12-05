@@ -7,7 +7,7 @@ import logging
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import ValidationError
 
@@ -24,7 +24,7 @@ from contextforge.core.entities.message import (
     RequestStatus,
     Sender,
 )
-from contextforge.core.entities.model_call import ModelCall
+from contextforge.core.entities.model_call import ModelCall, Stage
 from contextforge.core.entities.user import User
 from contextforge.core.ids import new_ulid, now_iso
 from contextforge.core.llm.transcript import Transcript
@@ -47,6 +47,10 @@ TITLE_CHARS = 60
 NOT_PENDING = "This request is not waiting for an answer to that message."
 
 logger = logging.getLogger(__name__)
+
+
+if TYPE_CHECKING:
+    from contextforge.core.services.integrations import IntegrationService
 
 
 class ServiceDeps(Protocol):
@@ -80,11 +84,23 @@ class RequestView:
 
 
 class Application:
-    def __init__(self, worker_dependencies: ServiceDeps, user_id: str) -> None:
+    def __init__(
+        self,
+        worker_dependencies: ServiceDeps,
+        user_id: str,
+        integrations: "IntegrationService | None" = None,
+    ) -> None:
         self.worker_dependencies, self.user_id = worker_dependencies, user_id
+        self._integrations = integrations
         # The API's own status moves, cancel and reply, run one at a time, so a cancel cannot
         # land between a reply's claim and the save of its answer.
         self.reply_lock = threading.Lock()
+
+    @property
+    def integrations(self) -> "IntegrationService":
+        if self._integrations is None:
+            raise ServiceError(503, "integration_unconfigured", "Integrations are unavailable.")
+        return self._integrations
 
     def me(self) -> User:
         user = self.worker_dependencies.repositories.users.get(self.user_id)
@@ -222,6 +238,8 @@ class Application:
             )
         if not chat.title:
             self.update_chat(chat_id, title=title_from(content))
+
+        # pushing into the queue
         self.worker_dependencies.queue.send(
             WorkMessage(kind="start", chat_id=chat_id, message_id=message.message_id)
         )
@@ -261,8 +279,8 @@ class Application:
         """The Deep Dive of one request (``core.services.trace``): what the planner was asked
         and answered, the tasks it created, each task's model and tool calls, and the report.
 
-        Only task calls' transcripts are read, to derive their tool calls; the client fetches
-        a transcript itself when it shows one.
+        Only task and reply calls' transcripts are read, to derive their tool calls; the client
+        fetches a transcript itself when it shows one.
         """
         request = self.request(chat_id, message_id)
         calls = sorted(
@@ -272,7 +290,8 @@ class Application:
         transcripts = {
             c.model_call_id: record
             for c in calls
-            if c.task_id is not None and (record := self._stored_transcript(c)) is not None
+            if (c.task_id is not None or c.stage == Stage.REPLY)
+            and (record := self._stored_transcript(c)) is not None
         }
         entries = [
             m

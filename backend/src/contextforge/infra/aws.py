@@ -11,6 +11,7 @@ import json
 import logging
 import time
 from dataclasses import asdict, fields
+from datetime import datetime
 from decimal import Decimal
 from pathlib import PurePosixPath
 from typing import Any
@@ -21,6 +22,7 @@ from botocore.exceptions import ClientError  # type: ignore[import-untyped]
 from contextforge.core.entities import Entity
 from contextforge.core.entities.artifact import Artifact, ArtifactStatus
 from contextforge.core.entities.chat import Chat
+from contextforge.core.entities.integration import IntegrationConnection, IntegrationTool
 from contextforge.core.entities.message import (
     Message,
     MessageAdapter,
@@ -222,16 +224,22 @@ class DynamoMessages:
                 raise LookupError(f"no request {message_id} in chat {chat_id}") from exc
             return None
 
-    def set_request_brief(self, chat_id: str, message_id: str, brief: str) -> None:
-        """One update of the brief attribute alone, guarded to an existing request."""
+    def set_request_research_brief(
+        self, chat_id: str, message_id: str, research_brief: str
+    ) -> None:
+        """One update of the research brief attribute alone, guarded to an existing request.
+        A record still holding the pre-rename ``brief`` attribute keeps it; reads map it."""
         try:
             self.store.client.update_item(
                 TableName=self.store.table,
                 Key=self.store.key(f"CHAT#{chat_id}", f"MSG#{message_id}"),
-                UpdateExpression="SET #brief = :brief",
+                UpdateExpression="SET #researchBrief = :researchBrief",
                 ConditionExpression="attribute_exists(PK) AND #kind = :kind",
-                ExpressionAttributeNames={"#brief": "brief", "#kind": "kind"},
-                ExpressionAttributeValues={":brief": {"S": brief}, ":kind": {"S": "request"}},
+                ExpressionAttributeNames={"#researchBrief": "researchBrief", "#kind": "kind"},
+                ExpressionAttributeValues={
+                    ":researchBrief": {"S": research_brief},
+                    ":kind": {"S": "request"},
+                },
             )
         except ClientError as exc:
             if error_code(exc) != _CONDITION_FAILED:
@@ -473,6 +481,64 @@ class DynamoUsers:
         return User.model_validate(raw) if raw else None
 
 
+class DynamoIntegrationConnections:
+    """One item per user per connected app, beside the user's chats and profile. The token
+    field holds the AES-256-GCM ciphertext the connector service wrote; no plaintext token
+    reaches DynamoDB."""
+
+    def __init__(self, store: DynamoStore) -> None:
+        self.store = store
+
+    def get(self, user_id: str, integration_id: str) -> IntegrationConnection | None:
+        raw = self.store.get(f"USER#{user_id}", f"CONN#{integration_id}")
+        return IntegrationConnection.model_validate(raw) if raw else None
+
+    def save(self, connection: IntegrationConnection) -> None:
+        self.store.put(
+            f"USER#{connection.user_id}", f"CONN#{connection.integration_id}", connection
+        )
+
+    def delete(self, user_id: str, integration_id: str) -> None:
+        """Turning an app off; deleting a connection that is already gone is not an error."""
+        self.store.client.delete_item(
+            TableName=self.store.table,
+            Key=self.store.key(f"USER#{user_id}", f"CONN#{integration_id}"),
+        )
+
+
+class DynamoIntegrationTools:
+    """An app's shared tool list as one item, so a sync replaces it in a single atomic
+    PutItem, an empty list included. A dozen tool schemas sit far below the item limit, which
+    ``DynamoStore`` enforces."""
+
+    def __init__(self, store: DynamoStore) -> None:
+        self.store = store
+
+    def list_for(self, integration_id: str) -> list[IntegrationTool]:
+        raw = self._snapshot(integration_id)
+        return [IntegrationTool.model_validate(t) for t in raw["tools"]] if raw else []
+
+    def synced_at(self, integration_id: str) -> datetime | None:
+        raw = self._snapshot(integration_id)
+        return datetime.fromisoformat(raw["syncedAt"]) if raw else None
+
+    def replace(
+        self, integration_id: str, tools: list[IntegrationTool], synced_at: datetime
+    ) -> None:
+        snapshot = {
+            "integrationId": integration_id,
+            "syncedAt": synced_at.isoformat(),
+            "tools": [t.model_dump(mode="json", by_alias=True) for t in tools],
+        }
+        self.store.client.put_item(
+            TableName=self.store.table,
+            Item=self.store.item(f"INTEGRATION#{integration_id}", "TOOLS", snapshot),
+        )
+
+    def _snapshot(self, integration_id: str) -> dict[str, Any] | None:
+        return self.store.get(f"INTEGRATION#{integration_id}", "TOOLS")
+
+
 def dynamo_repositories(client: Any, table: str) -> Repositories:
     store = DynamoStore(client, table)
     return Repositories(
@@ -482,6 +548,8 @@ def dynamo_repositories(client: Any, table: str) -> Repositories:
         artifacts=DynamoArtifacts(store),
         chats=DynamoChats(store),
         users=DynamoUsers(store),
+        integration_connections=DynamoIntegrationConnections(store),
+        integration_tools=DynamoIntegrationTools(store),
     )
 
 
@@ -491,6 +559,7 @@ _CONTENT_TYPES = {
     ".json": "application/json",
     ".jsonl": "application/x-ndjson",
     ".md": "text/markdown; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
 }
 
 
@@ -510,7 +579,7 @@ class S3Blobs:
         try:
             response = self.client.get_object(Bucket=self.bucket, Key=ref[len(prefix) :])
         except ClientError as exc:
-            # A raw_result blob expires under the bucket's 30-day lifecycle rule.
+            # A raw result expires under the bucket's lifecycle rules (config/aws).
             if error_code(exc) == "NoSuchKey":
                 raise LookupError(f"no blob stored at {ref!r}") from exc
             raise

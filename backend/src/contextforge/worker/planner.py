@@ -44,22 +44,37 @@ class PlannedTask(Entity):
 
 
 class PlannerOutput(Entity):
-    """Either a plan of 1 to 6 tasks or a single clarification question for the user."""
+    """A plan of 1 to 6 tasks, a single clarification question for the user, or a reply.
 
-    kind: Literal["plan", "clarification"]
+    ``intent`` is what the user's message is, decided first: a question that needs research,
+    a question the chat already answers, or a statement (news, a correction, thanks). A reply
+    runs no research: one reply call answers from the chat's earlier reports and saved files
+    (``stages.reply``), as ``reply_brief`` says.
+    """
+
+    intent: Literal["research", "question", "statement"] = "research"
+    kind: Literal["plan", "clarification", "reply"]
     goal: str
     # The lead's research plan: how the question decomposes, what a complete answer needs and
     # the effort chosen. Empty when a model leaves it out; a clarification has none.
-    brief: str = ""
+    # The plan's acceptance criteria: what a complete answer needs and the effort chosen.
+    # Tasks are what runs; the lead judges each round's findings against this.
+    research_brief: str = ""
     # Lists a model may leave out when it has nothing for them (live: constraints).
     constraints: list[str] = []
     open_questions: list[str] = []
     question: str | None = None
     tasks: list[PlannedTask] | None = None
+    # For a reply: what it must say and which saved files (artifact ids) to read first.
+    reply_brief: str = ""
     next_action: str
 
     @model_validator(mode="after")
     def _check_shape_for_kind(self) -> Self:
+        if self.kind == "reply":
+            if self.tasks or self.question:
+                raise ValueError("a reply carries no tasks and no question")
+            return self
         if self.kind == "clarification":
             if not self.question:
                 raise ValueError("a clarification needs a question")
@@ -79,13 +94,14 @@ class PlannerOutput(Entity):
 class LeadDecision(Entity):
     """The lead researcher's review after a round (F16): start more researchers, or finish.
 
-    ``brief`` is a revised research plan, or None to keep the current one. ``tasks`` are the
-    follow-up researchers, refs local to this decision; empty when completing.
+    ``research_brief`` is a revised research brief, or None to keep the current one.
+    ``tasks`` are the follow-up researchers, refs local to this decision; empty when
+    completing.
     """
 
     action: Literal["run_subagents", "complete_task"]
     reason: str
-    brief: str | None = None
+    research_brief: str | None = None
     tasks: list[PlannedTask] = []
 
     @model_validator(mode="after")
@@ -184,7 +200,17 @@ def read_plan_leniently(
         del fixed["question"]
         fixes.append("plan question sent as an empty array")
     fixed["tasks"] = _with_task_kinds(tasks, dataset_ids, fixes)
-    return fixed, fixes
+    return _with_research_brief(fixed, fixes), fixes
+
+
+def _with_research_brief(answer: dict[str, Any], fixes: list[str]) -> dict[str, Any]:
+    """``brief``, the key before 5 Dec 2026, read as ``researchBrief``."""
+    if "brief" not in answer:
+        return answer
+    renamed = {k: v for k, v in answer.items() if k != "brief"}
+    renamed.setdefault("researchBrief", answer["brief"])
+    fixes.append("brief sent as the old key: researchBrief")
+    return renamed
 
 
 def read_lead_leniently(
@@ -201,7 +227,7 @@ def read_lead_leniently(
         fixes.append("tasks sent as a JSON string")
     if isinstance(tasks, list):
         fixed["tasks"] = _with_task_kinds(tasks, dataset_ids, fixes)
-    return fixed, fixes
+    return _with_research_brief(fixed, fixes), fixes
 
 
 def _with_task_kinds(tasks: list[Any], dataset_ids: Collection[str], fixes: list[str]) -> list[Any]:
@@ -213,8 +239,21 @@ def _with_task_kinds(tasks: list[Any], dataset_ids: Collection[str], fixes: list
         if kind is not None:
             task = {**task, "kind": kind.value}
             fixes.append(f"{task.get('ref')} kind missing: {kind.value}")
+        elif _sql_without_dataset(task, dataset_ids):
+            # Seen live (5 Dec 2026): "my files" in a connected Drive planned as sql_analysis,
+            # whose only tool, sql_query, has no dataset to read. A research task gets the
+            # web tools and the user's connected-app tools instead.
+            task = {**task, "kind": TaskKind.WEB_SEARCH.value}
+            fixes.append(f"{task.get('ref')} sql_analysis reads no dataset: web_search")
         fixed.append(task)
     return fixed
+
+
+def _sql_without_dataset(task: Any, dataset_ids: Collection[str]) -> bool:
+    """A sql_analysis task that reads no uploaded dataset: it has nothing to query."""
+    if not isinstance(task, dict) or task.get("kind") != TaskKind.SQL_ANALYSIS.value:
+        return False
+    return not any(r in dataset_ids for r in task.get("inputArtifactIds") or [])
 
 
 def with_inferred_dependencies(output: PlannerOutput) -> tuple[PlannerOutput, list[str]]:

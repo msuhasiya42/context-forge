@@ -15,7 +15,7 @@ from contextforge.core.repositories.memory import Repositories
 from contextforge.core.storage import MemoryBlobStore
 
 REPO_ROOT = Path(__file__).resolve().parents[2]  # scripts/ -> backend/ -> repo root
-FOLDER = REPO_ROOT / "docs/session-examples/login-incident/reference"
+FOLDER = REPO_ROOT / "docs/talks/agentic-ai-deep-down/login-incident/reference"
 ARTIFACT = "demo-login-metrics-001"
 
 

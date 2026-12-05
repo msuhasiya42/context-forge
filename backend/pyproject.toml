@@ -17,6 +17,10 @@ dependencies = [
     "pydantic-settings>=2.6",
     "httpx>=0.28.1",
     "langsmith>=0.14.17",
+    "cryptography>=50.0.2",
+    "jsonschema>=4.26.0",
+    "referencing>=0.37.0",
+    "langgraph-checkpoint-aws>=1.3.0,<1.4",
 ]
 
 [project.scripts]
@@ -28,6 +32,7 @@ dev = [
     "ruff>=0.7",
     "mypy>=1.13",
     "types-PyYAML",
+    "types-jsonschema>=4.26.0.20261006",
 ]
 notebook = [
     "datasets>=5.2.0",
@@ -50,7 +55,8 @@ packages = ["src/contextforge"]
 line-length = 100
 # Python only. Markdown holds docs and verbatim prompts whose code blocks ruff would
 # reformat.
-extend-exclude = ["*.md"]
+# The notebooks and local API scratch script are outside the application checks.
+extend-exclude = ["*.md", "notebooks/", "src/contextforge/api/main-test.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
@@ -62,6 +68,7 @@ select = ["E", "F", "I", "B", "UP"]
 strict = true
 plugins = ["pydantic.mypy"]
 mypy_path = "src"
+exclude = ["^src/contextforge/api/main-test\\.py$"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

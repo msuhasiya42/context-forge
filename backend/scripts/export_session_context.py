@@ -20,12 +20,12 @@ from contextforge.core.llm.base import ModelRequest, ModelResponse, ToolCall
 from contextforge.core.llm.transcript import message_record, transcript
 from contextforge.core.services.application import Application
 from contextforge.core.services.memory import memory_snapshot
-from contextforge.infra.bedrock import converse_payload
 from contextforge.infra.web import web_tools
 from contextforge.worker.request_state import create_initial_request_state
 from contextforge.worker.stages.execute import execute_task
 from contextforge.worker.stages.plan import create_research_plan, validate_and_save_tasks
 from contextforge.worker.workflow import _with_plan
+from scripts.bedrock_wire_format import converse_payload
 from tests.helpers import make_deps
 from tests.test_web_research import _page, _search_page, _web
 

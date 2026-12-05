@@ -34,7 +34,7 @@
   font-weight: var(--font-weight-medium);
 }
 
-.brief {
+.researchBrief {
   margin: 0;
   font-size: var(--font-size-sm);
   white-space: pre-wrap;

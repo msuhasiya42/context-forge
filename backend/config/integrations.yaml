@@ -1,0 +1,13 @@
+- integration_id: gdrive
+  name: Google Drive
+  enabled: true
+  server_url: https://drivemcp.googleapis.com/mcp/v1self
+  auth:
+    authorization_endpoint: https://accounts.google.com/o/oauth2/v2/auth
+    token_endpoint: https://oauth2.googleapis.com/token
+    scopes:
+      - https://www.googleapis.com/auth/drive.readonly
+      - openid
+      - email
+  client_id_env: CONTEXTFORGE_GDRIVE_CLIENT_ID
+  client_secret_env: CONTEXTFORGE_GDRIVE_CLIENT_SECRET

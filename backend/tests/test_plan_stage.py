@@ -456,3 +456,36 @@ def test_a_web_question_is_never_asked_about_and_a_follow_up_sees_the_earlier_qu
     assert f"period: {NO_PERIOD}" in first and NO_MORE_QUESTIONS in first
     assert f"request: {question}" in first.split("<prior_context>")[1]
     assert worker_dependencies.repositories.messages.get("c1", "r1").status == "RUNNING"
+
+
+def test_a_sql_analysis_task_with_no_dataset_becomes_research() -> None:
+    """Live, 5 Dec 2026: a question about the user's Drive files was planned as sql_analysis
+    with nothing to query; six sql_query errors and no answer followed."""
+    answer = {
+        "kind": "plan",
+        "tasks": [
+            {
+                "ref": "t1",
+                "kind": "sql_analysis",
+                "goal": "My recent files.",
+                "inputArtifactIds": [],
+            },
+            {"ref": "t2", "kind": "sql_analysis", "goal": "Totals.", "inputArtifactIds": ["a2"]},
+        ],
+    }
+    fixed, fixes = read_plan_leniently(answer, {"a2"})
+    assert [t["kind"] for t in fixed["tasks"]] == ["web_search", "sql_analysis"]
+    assert fixes == ["t1 sql_analysis reads no dataset: web_search"]
+
+
+def test_a_model_still_sending_the_old_brief_key_is_read_and_noted() -> None:
+    answer = {
+        "kind": "plan",
+        "goal": "g",
+        "brief": "Two parts.",
+        "nextAction": "Run t1.",
+        "tasks": [{"ref": "t1", "kind": "web_search", "goal": "g", "inputArtifactIds": []}],
+    }
+    fixed, fixes = read_plan_leniently(answer, set())
+    assert fixed["researchBrief"] == "Two parts." and "brief" not in fixed
+    assert fixes == ["brief sent as the old key: researchBrief"]

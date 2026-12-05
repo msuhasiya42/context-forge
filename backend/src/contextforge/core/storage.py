@@ -12,13 +12,21 @@ def dataset_key(chat_id: str, artifact_id: str) -> str:
 
 def deliverable_key(chat_id: str, artifact_id: str) -> str:
     """Blob key of a deliverable Artifact (a long report as markdown). Outside the raw_result
-    prefix, so the bucket's 30-day lifecycle rule for raw results never expires it."""
+    and connector_result prefixes, so their lifecycle rules never expire it."""
     return f"chats/{chat_id}/deliverables/{artifact_id}.md"
 
 
 def raw_result_key(chat_id: str, artifact_id: str) -> str:
-    """Blob key of a raw_result Artifact: the full tool result rows as JSON lines."""
+    """Blob key of a raw_result Artifact from a public or uploaded source: the full tool result
+    rows as JSON lines. The bucket expires the prefix after 7 days (config/aws)."""
     return f"raw_result/{chat_id}/{artifact_id}.jsonl"
+
+
+def connector_result_key(chat_id: str, artifact_id: str) -> str:
+    """Blob key of a raw_result Artifact read from a user's connected app (their own files),
+    under its own prefix so the bucket expires it after 1 day (config/aws). The Artifact record
+    stays; a citation check after expiry finds the bytes gone, as for any expired result."""
+    return f"connector_result/{chat_id}/{artifact_id}.txt"
 
 
 def transcript_key(request_message_id: str, model_call_id: str) -> str:

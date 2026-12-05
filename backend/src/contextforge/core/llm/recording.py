@@ -124,7 +124,7 @@ class RecordingModelClient:
         price_version: str,
         prices: PriceTable | None = None,
         unknown_cost_usd: float | None = None,
-        provider: str | Callable[[str], str] = "bedrock",
+        provider: str | Callable[[str], str] = "gemini",
         transcripts: TranscriptWriter | None = None,
     ) -> None:
         self._inner = inner

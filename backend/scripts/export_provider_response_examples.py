@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]  # scripts/ -> backend/ -> repo root
-FOLDER = REPO_ROOT / "docs/session-examples/login-incident/reference/response-formats"
+FOLDER = REPO_ROOT / "docs/talks/agentic-ai-deep-down/login-incident/reference/response-formats"
 
 
 def save(name: str, data: object) -> None:

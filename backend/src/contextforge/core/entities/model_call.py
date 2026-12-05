@@ -23,6 +23,8 @@ class Stage(StrEnum):
     REPORT = "report"
     # The lead researcher's review between research rounds (F16).
     LEAD = "lead"
+    # The direct answer to a message the planner routes away from research.
+    REPLY = "reply"
     # The offline eval judge (``evals.judge``); never called inside a user request.
     JUDGE = "judge"
 
@@ -45,7 +47,7 @@ class ModelCall(Entity):
     request_message_id: str
     task_id: str | None = None
     stage: Stage
-    # Actual provider and model identity, e.g. "bedrock/anthropic.claude-opus-5-5".
+    # Actual provider and model identity, e.g. "gemini/gemini-3.5-flash".
     model: str
     # Agent memory version plus stage prompt version, e.g. "mem:3|prompt:plan.1".
     context_version: str

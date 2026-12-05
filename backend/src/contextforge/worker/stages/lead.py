@@ -2,7 +2,7 @@
 findings and either starts more researchers or completes.
 
 Adapted from Anthropic, "How we built our multi-agent research system" (2025): the lead keeps
-its research plan (the brief), reviews what the subagents return and decides whether more
+its research brief, reviews what the subagents return and decides whether more
 research is needed. The caps are ours and enforced here in code, before and after the model.
 Whether a round fits the budgets is ``round_budget``'s. A plain function the workflow wraps as
 a checkpointed task, so a resumed run never asks again.
@@ -32,7 +32,7 @@ from contextforge.worker.request_state import load_request
 from contextforge.worker.stages.errors import one_line
 from contextforge.worker.stages.execute import TaskOutcome
 from contextforge.worker.stages.guards import check_not_cancelled
-from contextforge.worker.stages.plan import save_brief
+from contextforge.worker.stages.plan import save_research_brief
 from contextforge.worker.stages.round_budget import observe_round_budget
 from contextforge.worker.stages.sources import available_artifacts
 
@@ -49,7 +49,7 @@ class LeadReview(TypedDict):
 
     action: str
     reason: str
-    brief: str | None
+    research_brief: str | None
     tasks: list[dict[str, Any]]
 
 
@@ -63,7 +63,8 @@ def lead_review(
     the task caps leave no room, or when no researcher fits the budgets with cite and report
     still covered (``round_budget``); completes when its answer is invalid twice or its call
     fails; drops follow-ups that repeat an earlier objective and trims the rest to what the
-    budgets fit. A revised brief is saved on the request record. ``Cancelled`` propagates."""
+    budgets fit. A revised research brief is saved on the request record. ``Cancelled``
+    propagates."""
     request_message_id = request_state["request_message_id"]
     with request_context(request_message_id):
         budgets = worker_dependencies.budgets
@@ -82,19 +83,23 @@ def lead_review(
         decision = _decide(request_state, outcomes, research_round, room, worker_dependencies)
         if isinstance(decision, str):
             return _stop(request_state, decision, worker_dependencies)
-        if decision.brief:
-            save_brief(request_state, decision.brief, worker_dependencies)
+        if decision.research_brief:
+            save_research_brief(request_state, decision.research_brief, worker_dependencies)
         if decision.action == "complete_task":
             _emit(worker_dependencies, request_state, f"Lead: enough evidence — {decision.reason}")
-            return _review("complete_task", decision.reason, decision.brief, [])
+            return _review("complete_task", decision.reason, decision.research_brief, [])
         tasks = new_follow_ups(decision.tasks, earlier, room)
         if not tasks:
-            return _stop(request_state, ALL_REPEATED, worker_dependencies, decision.brief)
+            return _stop(request_state, ALL_REPEATED, worker_dependencies, decision.research_brief)
         # The lead may choose kinds dearer than the pre-check assumed: fit them as chosen.
         fitting, limit = budget.fit([task.kind for task in tasks])
         if fitting == 0:
-            return _stop(request_state, _over_budget(limit), worker_dependencies, decision.brief)
-        return _review("run_subagents", decision.reason, decision.brief, _first(tasks, fitting))
+            return _stop(
+                request_state, _over_budget(limit), worker_dependencies, decision.research_brief
+            )
+        return _review(
+            "run_subagents", decision.reason, decision.research_brief, _first(tasks, fitting)
+        )
 
 
 def new_follow_ups(
@@ -209,9 +214,9 @@ def _review_input(
     room: int,
     worker_dependencies: WorkerDependencies,
 ) -> dict[str, Any]:
-    """The lead's input: the request, the brief, the round, the room left, each researcher's
-    condensed findings (summary and fact texts, never pages or excerpts) and every search
-    already run."""
+    """The lead's input: the request, the research brief, the round, the room left, each
+    researcher's condensed findings (summary and fact texts, never pages or excerpts) and every
+    search already run."""
     request = load_request(
         worker_dependencies.repositories.messages,
         request_state["chat_id"],
@@ -220,7 +225,10 @@ def _review_input(
     searches = list(dict.fromkeys(q for o in outcomes for q in o.get("searches", [])))
     return {
         "request": request.content,
-        "brief": request_state.get("brief") or request_state["goal"],
+        # A checkpoint from before 5 Dec 2026 holds the brief under its old key.
+        "researchBrief": request_state.get("research_brief")
+        or request_state.get("brief")
+        or request_state["goal"],
         "round": research_round,
         "roundsAllowed": worker_dependencies.budgets.research_rounds,
         "maxNewResearchers": room,
@@ -246,19 +254,21 @@ def _stop(
     request_state: RequestState,
     reason: str,
     worker_dependencies: WorkerDependencies,
-    brief: str | None = None,
+    research_brief: str | None = None,
 ) -> LeadReview:
     """Complete for a reason other than the lead judging the evidence enough."""
     logger.info("research stops: %s", reason)
     _emit(worker_dependencies, request_state, f"Research stopped: {reason}")
-    return _review("complete_task", reason, brief, [])
+    return _review("complete_task", reason, research_brief, [])
 
 
-def _review(action: str, reason: str, brief: str | None, tasks: list[PlannedTask]) -> LeadReview:
+def _review(
+    action: str, reason: str, research_brief: str | None, tasks: list[PlannedTask]
+) -> LeadReview:
     return LeadReview(
         action=action,
         reason=reason,
-        brief=brief,
+        research_brief=research_brief,
         tasks=[task.model_dump(mode="json") for task in tasks],
     )
 
